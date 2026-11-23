@@ -10,7 +10,7 @@ description = "Hydrologic and hydraulic routing for the U.S. National Water Mode
 version = "0.0.0"
 license = { text = "DOC" }
 readme = "README.md"
-requires-python = ">=3.6"
+requires-python = ">=3.11"
 
 [project.urls]
 Homepage = "https://github.com/NOAA-OWP/t-route"

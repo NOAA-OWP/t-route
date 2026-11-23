@@ -28,7 +28,7 @@ keywords = ["pydantic", "configuration"]
 license = {text = "DOC"}
 name = "troute.config"
 readme = "README.md"
-requires-python = ">=3.7"
+requires-python = ">=3.11"
 
 [project.optional-dependencies]
 test = ["pytest>=7.0.0", "pyyaml"]

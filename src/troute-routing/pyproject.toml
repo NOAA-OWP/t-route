@@ -5,4 +5,5 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "troute.routing"
 version = "0.0.0"
+requires-python = ">=3.11"
 dependencies = ["hydrotools.nwis_client", "joblib", "numpy", "pandas", "xarray"]
