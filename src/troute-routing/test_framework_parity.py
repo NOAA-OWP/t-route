@@ -4,6 +4,7 @@ from nwm_routing.__main__ import _run_everything_v02  # , _input_handler_v02
 from troute.nhd_io import read_custom_input
 from pathlib import Path
 import numpy as np
+import pytest
 # import subprocess
 # import os
 # result = os.system("python -m nwm_routing -V2 -f ../../test/input/yaml/CustomInput.yaml")
@@ -17,13 +18,18 @@ import numpy as np
 #     input_tuple = pickle.load(f)
 # results = compute_nhd_routing_v02(*input_tuple)
 
+# Resolve paths from this file, not the working directory.
+REPO_ROOT = Path(__file__).resolve().parents[2]
+CUSTOM_INPUT_FILE = REPO_ROOT / "test" / "input" / "yaml" / "CustomInput.yaml"
+STANDARD_RESULT_FOLDER = REPO_ROOT / "test" / "output" / "Pocono_TEST1" / "standard_test"
+
 
 def _produce_result_set(results):
     num_networks = len(results)
     id_list_j = 0
     values_list_j = 1
     file_base = "custom_test_standard_result"
-    test_folder = Path("../../test/output/Pocono_TEST1/standard_test")
+    test_folder = STANDARD_RESULT_FOLDER
 
     for net_i in range(num_networks):
         ext_str_id = f".net{net_i:05d}_id.out" 
@@ -34,8 +40,16 @@ def _produce_result_set(results):
             np.save(fid, results[net_i][values_list_j], allow_pickle = False)
           
 
+@pytest.mark.skip(
+    reason=(
+        "Stale: the Pocono_TEST1 config, domain and reference results were removed "
+        "(#517, #803) and no checked-in domain has reference results for this check; "
+        "_run_everything_v02 also no longer matches the current NHDNetwork, "
+        "DataAssimilation and compute_nhd_routing_v02 APIs."
+    )
+)
 def test_run_everything_v02():
-    custom_input_file = "../../test/input/yaml/CustomInput.yaml"
+    custom_input_file = str(CUSTOM_INPUT_FILE)
     (
         supernetwork_parameters,
         waterbody_parameters,
@@ -51,7 +65,7 @@ def test_run_everything_v02():
 
     run_parameters["nts"] = 12
 
-    results = _run_everything_v02(
+    results, _link_gage_df = _run_everything_v02(
             supernetwork_parameters,
             waterbody_parameters,
             forcing_parameters,
@@ -68,7 +82,7 @@ def test_run_everything_v02():
     id_list_j = 0
     values_list_j = 1
     file_base = "custom_test_standard_result"
-    test_folder = Path("../../test/output/Pocono_TEST1/standard_test")
+    test_folder = STANDARD_RESULT_FOLDER
 
     results_standard = []
     for net_i in range(num_networks):
