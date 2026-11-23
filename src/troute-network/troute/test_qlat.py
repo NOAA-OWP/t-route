@@ -1,45 +1,114 @@
+"""Tests for reading NEXOUT lateral-inflow (qlat) files into a HYFeaturesNetwork.
+
+The NEXOUT csv/netcdf inputs are generated in a temporary directory from the
+checked-in LowerColorado_TX_v4 channel forcing, and the network is built from
+the checked-in LowerColorado_TX_v4 hydrofabric.
+"""
+from datetime import datetime
 import pathlib
-from troute import HYFeaturesNetwork
 
-hf_path = './test/hf/example.gpkg'
+import pandas as pd
+import pytest
+import xarray as xr
 
-network = HYFeaturesNetwork.HYFeaturesNetwork(
-    supernetwork_parameters={
-        'geo_file_type': 'HYFeaturesNetwork',
-        'geo_file_path': hf_path,
-        'columns': {
-            'key': 'id',
-            'downstream': 'toid'
-        }
-    },
-    waterbody_parameters={
-        'break_network_at_waterbodies': False,
-        'level_pool': {
-            'level_pool_waterbody_parameter_file_path': hf_path,
-            'reservoir_parameter_file': hf_path
-        }
-    },
-    data_assimilation_parameters={},
-    restart_parameters={
-        'start_datetime': '2015-12-01 00:00:00'
-    },
-    compute_parameters={
-        'parallel_compute_method': 'serial',
-        'compute_kernel': 'V02-structured',
-        'assume_short_ts': True,
-        'cpu_pool': 6
-    },
-    forcing_parameters={
-        'qlat_input_folder': './test/hf/qlat',
-        'qts_subdivisions': 2,
-        'dt': 2,
-        'nts': 2
-    },
-    hybrid_parameters={},
-    verbose=True
-)
+from troute.HYFeaturesNetwork import HYFeaturesNetwork
 
-def _assemble():
+# Resolve test data relative to this file, not the cwd.
+_REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
+_LOWER_COLORADO = _REPO_ROOT / "test" / "LowerColorado_TX_v4"
+_GEO_FILE = _LOWER_COLORADO / "domain" / "LowerColorado_NGEN_v201.gpkg"
+_CHANNEL_FORCING = _LOWER_COLORADO / "channel_forcing"
+
+# Column map from test/LowerColorado_TX_v4/test_AnA_V4_HYFeature_noDA.yaml
+_COLUMNS = {
+    "key": "id",
+    "downstream": "toid",
+    "dx": "length_m",
+    "n": "n",
+    "ncc": "nCC",
+    "s0": "So",
+    "bw": "BtmWdth",
+    "waterbody": "rl_NHDWaterbodyComID",
+    "gages": "rl_gages",
+    "tw": "TopWdth",
+    "twcc": "TopWdthCC",
+    "musk": "MusK",
+    "musx": "MusX",
+    "cs": "ChSlp",
+    "alt": "alt",
+    "mainstem": "mainstem",
+}
+
+# Data assimilation disabled, with the structure troute-config's defaults provide.
+_NO_DA_PARAMETERS = {
+    "streamflow_da": {"streamflow_nudging": False},
+    "reservoir_da": {
+        "reservoir_persistence_da": {
+            "reservoir_persistence_usgs": False,
+            "reservoir_persistence_usace": False,
+            "reservoir_persistence_canada": False,
+        },
+        "reservoir_rfc_da": {"reservoir_rfc_forecasts": False},
+    },
+}
+
+_N_HOURLY_FILES = 2
+
+
+@pytest.fixture(scope="module")
+def qlat_input_folder(tmp_path_factory):
+    """Write hourly NEXOUT csv and netcdf qlat files for the first two forcing hours.
+
+    Both formats hold the same values, keyed by ``nex-<id>`` nexus ids: a csv with
+    columns ``feature_id,<YYYYmmddHHMM>``
+    and a netcdf with a ``feature_id`` coordinate, a ``q_lateral`` variable and a
+    scalar ``time`` string, matching what ``HYFeaturesNetwork.read_file`` expects.
+    """
+    folder = tmp_path_factory.mktemp("qlat")
+    sources = sorted(_CHANNEL_FORCING.glob("*.CHRTOUT_DOMAIN1.csv"))[:_N_HOURLY_FILES]
+    assert len(sources) == _N_HOURLY_FILES
+    for source in sources:
+        timestamp = source.name.split(".")[0]
+        df = pd.read_csv(source)
+        df["feature_id"] = "nex-" + df["feature_id"].astype(str)
+        df.to_csv(folder / f"{timestamp}NEXOUT.csv", index=False)
+        xr.Dataset(
+            {"q_lateral": ("feature_id", df[timestamp].to_numpy()), "time": timestamp},
+            coords={"feature_id": df["feature_id"].to_numpy()},
+        ).to_netcdf(folder / f"{timestamp}NEXOUT.nc")
+    return folder
+
+
+@pytest.fixture
+def network(qlat_input_folder):
+    return HYFeaturesNetwork(
+        supernetwork_parameters={
+            "geo_file_path": _GEO_FILE,
+            "columns": _COLUMNS,
+        },
+        waterbody_parameters={"break_network_at_waterbodies": False},
+        data_assimilation_parameters=_NO_DA_PARAMETERS,
+        restart_parameters={"start_datetime": datetime(2023, 4, 1)},
+        compute_parameters={
+            "parallel_compute_method": "serial",
+            "compute_kernel": "V02-structured",
+            "assume_short_ts": True,
+            "cpu_pool": 1,
+        },
+        forcing_parameters={
+            "qlat_input_folder": qlat_input_folder,
+            "qts_subdivisions": 12,
+            "dt": 300,
+            "nts": 12 * _N_HOURLY_FILES,
+        },
+        hybrid_parameters={},
+        preprocessing_parameters={},
+        output_parameters={},
+        verbose=True,
+    )
+
+
+def _assemble(network):
     qlat_input_folder = pathlib.Path(network.forcing_parameters['qlat_input_folder'])
     all_files = sorted(qlat_input_folder.glob(network.forcing_parameters['qlat_file_pattern_filter']))
     assert(len(all_files) > 0)
@@ -50,11 +119,26 @@ def _assemble():
 
     network.assemble_forcings(run_sets[0], )
     assert(network.qlateral.shape[0] > 0)
+    # qlateral is zero-padded to every segment, so check that nexus inflows were mapped
+    assert((network.qlateral.to_numpy() != 0).any())
+    return network.qlateral
 
-def test_read_csv():
+
+def test_read_csv(network):
     network.forcing_parameters['qlat_file_pattern_filter'] = "*NEXOUT.csv"
-    _assemble()
+    _assemble(network)
 
-def test_read_netcdf():
+
+def test_read_netcdf(network):
     network.forcing_parameters['qlat_file_pattern_filter'] = "*NEXOUT.nc"
-    _assemble()
+    _assemble(network)
+
+
+def test_csv_and_netcdf_agree(network):
+    network.forcing_parameters['qlat_file_pattern_filter'] = "*NEXOUT.csv"
+    from_csv = _assemble(network).copy()
+    network.forcing_parameters['qlat_file_pattern_filter'] = "*NEXOUT.nc"
+    from_netcdf = _assemble(network)
+
+    assert from_csv.shape == (len(network.segment_index), _N_HOURLY_FILES)
+    pd.testing.assert_frame_equal(from_csv, from_netcdf)
