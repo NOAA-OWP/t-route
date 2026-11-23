@@ -37,6 +37,23 @@ def _format_qlat_start_time(qlat_start_time):
         return qlat_start_time
 
 
+def _tributary_segment_mask(segment_ids, tributary_segments):
+    """
+    Flag which segments are tributary segments of a diffusive domain.
+
+    Arguments
+    ---------
+    segment_ids        (array-like): 1-D candidate segment IDs
+    tributary_segments (array-like): tributary segment IDs of the diffusive domain
+
+    Returns
+    -------
+    numpy.ndarray: boolean mask, same length as segment_ids, True where the
+    segment ID is one of the tributary segments
+    """
+    return np.isin(segment_ids, tributary_segments)
+
+
 def _build_reach_type_list(reach_list, wbodies_segs):
 
     reach_type_list = [
@@ -1764,7 +1781,7 @@ def compute_diffusive_routing(
         trib_flow = None
         # extract junction inflows from results array
         for j, i in enumerate(results):
-            x = np.in1d(i[0], diffusive_network_data[tw]['tributary_segments'])
+            x = _tributary_segment_mask(i[0], diffusive_network_data[tw]['tributary_segments'])
             if sum(x) > 0:
                 if j == 0:
                     trib_segs = i[0][x]
@@ -1860,7 +1877,7 @@ def compute_diffusive_routing(
         )
         
         # mask segments for which we already have MC solution
-        x = np.in1d(rch_list, diffusive_network_data[tw]['tributary_segments'])
+        x = _tributary_segment_mask(rch_list, diffusive_network_data[tw]['tributary_segments'])
         
         results_diffusive.append(
             (
