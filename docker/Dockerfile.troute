@@ -1,25 +1,34 @@
-FROM rockylinux:9.2 as rocky-base
-RUN yum install -y epel-release 
-RUN yum install -y netcdf netcdf-fortran netcdf-fortran-devel netcdf-openmpi
+FROM rockylinux:9 AS rocky-base
+# CRB provides build dependencies that some EPEL -devel packages need
+RUN dnf install -y dnf-plugins-core && dnf config-manager --set-enabled crb
+RUN dnf install -y epel-release
+RUN dnf install -y netcdf netcdf-fortran netcdf-fortran-devel netcdf-openmpi
 
-RUN yum install -y git cmake python python-devel pip 
-RUN git clone https://github.com/NOAA-OWP/t-route.git
+# gdal-devel and gcc-c++ are needed to build fiona from source where no wheel exists (e.g. aarch64)
+RUN dnf install -y gcc gcc-c++ gcc-gfortran make gdal-devel \
+    python3.12 python3.12-devel python3.12-pip
 
 WORKDIR "/t-route/"
 
-RUN ln -s /usr/lib64/gfortran/modules/netcdf.mod /usr/include/openmpi-x86_64/netcdf.mod
-
 ENV VIRTUAL_ENV=/opt/venv
-RUN python3 -m venv $VIRTUAL_ENV
+RUN python3.12 -m venv $VIRTUAL_ENV
 
 # Equivalent to source /opt/venv/bin/activate
 ENV PATH="$VIRTUAL_ENV/bin:$PATH"
 
+# Install requirements before copying the full source so this layer is reused across code changes
+COPY requirements.txt ./
 RUN python -m pip install -r requirements.txt
 
-RUN ./compiler.sh no-e
+COPY . .
+
+# compiler.sh defaults to the x86_64 include dir; derive it from the machine architecture instead
+RUN NETCDF="/usr/include/openmpi-$(uname -m)" \
+    && mkdir -p "$NETCDF" \
+    && ln -sf /usr/lib64/gfortran/modules/netcdf.mod "$NETCDF/netcdf.mod" \
+    && export NETCDF \
+    && ./compiler.sh no-e
 
 # increase max open files soft limit
 RUN ulimit -n 10000
 ENTRYPOINT ["/opt/venv/bin/python", "-m", "nwm_routing"]
-

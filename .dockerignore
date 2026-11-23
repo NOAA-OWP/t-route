@@ -1,0 +1,17 @@
+# Keep the Docker build context to the checked-in sources: no VCS/IDE/agent folders,
+# virtual environments, or host-compiled build artifacts.
+# Do not add a blanket *.c pattern: several C sources are tracked (the *_structs.c files and
+# src/kernel/reservoir/test_binding.c).
+.git
+.claude/
+.idea/
+*.iml
+venv/
+.venv/
+**/__pycache__/
+**/*.o
+**/*.so
+**/*.mod
+**/*.a
+**/build/
+**/*.egg-info/
