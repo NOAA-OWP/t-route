@@ -1,0 +1,11 @@
+# Lowest supported versions of t-route's core dependencies (the floors declared in
+# requirements.txt). Used by the lowest-dependencies entry of the Python CI workflow
+# to check that t-route still builds and passes its tests at these floors.
+#
+# Reproduce locally (Python 3.11) from the repository root:
+#   pip install -r requirements.txt -c .github/ci/constraints-lowest.txt
+#
+# Keep these in sync with the floors in requirements.txt.
+numpy==1.26.*
+pandas==2.2.2
+pyarrow==14.*
