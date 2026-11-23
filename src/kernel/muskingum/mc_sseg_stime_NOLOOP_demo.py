@@ -1,75 +1,93 @@
-import traceback
+import atexit
+import importlib
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
 from troute.routing.fast_reach import reach
 from test_suite_parameters import generate_conus_MC_parameters
 
+# Fortran sources live next to this script. Resolve them from here, not from the
+# working directory, so the demo (and test_MC_kernel, which imports it) works
+# from any directory, e.g. a repo-root `pytest src`.
+_HERE = Path(__file__).resolve().parent
+
 debuglevel = 0
 COMPILE = True
-if COMPILE:
-    try:
-        import subprocess
 
-        fortran_compile_call = []
-        fortran_compile_call.append(r"f2py3")
-        fortran_compile_call.append(r"-c")
-        fortran_compile_call.append(r"varPrecision.f90")
-        fortran_compile_call.append(r"MUSKINGCUNGE.f90")
-        fortran_compile_call.append(r"-m")
-        fortran_compile_call.append(r"mc_wrf_hydro")
+# f2py extension modules, built (or imported) on first use by _load_kernels().
+submuskingcunge_wrf_module = None
+muskingcunge_module = None
 
-        if debuglevel <= -1:
-            print(fortran_compile_call)
-        if debuglevel <= -2:
-            subprocess.run(fortran_compile_call)
-        else:
-            subprocess.run(
-                fortran_compile_call,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
+
+def _build_f2py_module(module_name, sources, build_dir):
+    """Build an f2py extension from Fortran sources in this directory and import it.
+
+    The extension is built in ``build_dir`` (not the source tree) with the running
+    interpreter's numpy.f2py. On Python 3.12+ numpy.f2py builds with meson, so
+    ``meson`` and ``ninja`` must be installed; gfortran is always required.
+    Raises RuntimeError with the f2py output if the build fails.
+    """
+    fortran_compile_call = [sys.executable, "-m", "numpy.f2py", "-c"]
+    fortran_compile_call.extend(str(_HERE / source) for source in sources)
+    fortran_compile_call.extend(["-m", module_name])
+
+    # numpy.f2py runs meson/ninja by name; find the ones installed alongside
+    # this interpreter even if its environment is not activated.
+    env = dict(os.environ)
+    env["PATH"] = os.pathsep.join(
+        [str(Path(sys.executable).parent), env.get("PATH", "")]
+    )
+
+    if debuglevel <= -1:
+        print(fortran_compile_call)
+    result = subprocess.run(
+        fortran_compile_call,
+        cwd=build_dir,
+        env=env,
+        stdout=None if debuglevel <= -2 else subprocess.PIPE,
+        stderr=None if debuglevel <= -2 else subprocess.STDOUT,
+        text=True,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"f2py build of {module_name} failed (exit {result.returncode}):\n"
+            f"{result.stdout or ''}"
+        )
+
+    if str(build_dir) not in sys.path:
+        sys.path.insert(0, str(build_dir))
+    importlib.invalidate_caches()
+    return importlib.import_module(module_name)
+
+
+def _load_kernels():
+    """Build (COMPILE=True) or import the f2py kernels once, on first use."""
+    global submuskingcunge_wrf_module, muskingcunge_module
+    if muskingcunge_module is not None and submuskingcunge_wrf_module is not None:
+        return
+
+    if COMPILE:
+        build_dir = tempfile.mkdtemp(prefix="troute_mc_f2py_")
+        atexit.register(shutil.rmtree, build_dir, ignore_errors=True)
+
+        submuskingcunge_wrf_module = _build_f2py_module(
+            "mc_wrf_hydro", ["varPrecision.f90", "MUSKINGCUNGE.f90"], build_dir
+        ).submuskingcunge_wrf_module
+
+        muskingcunge_module = _build_f2py_module(
+            "mc_sseg_stime",
+            ["varPrecision.f90", "MCsingleSegStime_f2py_NOLOOP.f90"],
+            build_dir,
+        ).muskingcunge_module
+    else:
         from mc_wrf_hydro import submuskingcunge_wrf_module
-
-    except Exception as e:
-        print(e)
-        if debuglevel <= -1:
-            traceback.print_exc()
-else:
-    from mc_wrf_hydro import submuskingcunge_wrf_module
-
-debuglevel = 0
-if COMPILE:
-    try:
-        import subprocess
-
-        fortran_compile_call = []
-        fortran_compile_call.append(r"f2py3")
-        fortran_compile_call.append(r"-c")
-        fortran_compile_call.append(r"varPrecision.f90")
-        fortran_compile_call.append(r"MCsingleSegStime_f2py_NOLOOP.f90")
-        fortran_compile_call.append(r"-m")
-        fortran_compile_call.append(r"mc_sseg_stime")
-        # fortran_compile_call.append(r"--opt='-fdefault-real-8'")
-
-        if debuglevel <= -1:
-            print(fortran_compile_call)
-        if debuglevel <= -2:
-            subprocess.run(fortran_compile_call)
-        else:
-            subprocess.run(
-                fortran_compile_call,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
         from mc_sseg_stime import muskingcunge_module
 
         # import mc_sseg_stime as muskingcunge_module
-    except Exception as e:
-        print(e)
-        if debuglevel <= -1:
-            traceback.print_exc()
-else:
-    from mc_sseg_stime import muskingcunge_module
-
-    # import mc_sseg_stime as muskingcunge_module
 
 # # Method 1
 # Python: time loop; segment loop; constant channel variables are passed to Fortran
@@ -99,6 +117,7 @@ def singlesegment_wrf(
     depthp=None,  # depth at previous time step
 ):
 
+    _load_kernels()
     # call Fortran routine
     return submuskingcunge_wrf_module.submuskingcunge(
         qup,
@@ -137,6 +156,7 @@ def singlesegment(
     depthp=None,  # depth at previous time step
 ):
 
+    _load_kernels()
     # call Fortran routine
     rv = muskingcunge_module.muskingcungenwm(
         dt,
