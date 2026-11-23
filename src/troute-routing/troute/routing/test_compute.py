@@ -2,11 +2,7 @@ import numpy as np
 # from compute import _prep_da_positions_byreach
 # from compute import _prep_da_dataframes
 import pytest
-from troute.routing.fast_reach.mc_reach import (
-    compute_network,
-    compute_network_structured,
-    compute_network_structured_obj,
-)
+from troute.routing.fast_reach.mc_reach import compute_network_structured
 from troute.routing.fast_reach.simple_da import simple_da_with_decay_py
 
 
@@ -25,7 +21,7 @@ all_modeled = [modeled_low, modeled_high, modeled_shift_late, modeled_shift_earl
 lastobs = {"obs":9.5, "time":0}  # Most recent observation at simulation start
 lastobs_old = {"obs":9.5, "time":60}  # Most recent observation 1 hour ago
 lastobs_wrongtime = {"obs":9.5, "time":-60}  # Most recent observation 1 hour in the future (not really possible)
-lastobs_NaN = {"obs":np.NaN, "time":np.datetime64("NaT")}  # No valid recent observation
+lastobs_NaN = {"obs":np.nan, "time":np.datetime64("NaT")}  # No valid recent observation
 all_lastobs = [lastobs, lastobs_old, lastobs_NaN]
 
 decay_coeff = 120

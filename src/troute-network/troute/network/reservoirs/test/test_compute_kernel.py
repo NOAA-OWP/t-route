@@ -20,8 +20,25 @@ import pytest
 import os
 from array import array
 from troute.network.reservoirs.levelpool.levelpool import MC_Levelpool
-from troute.network.reservoirs.hybrid.hybrid import MC_Hybrid
 from troute.network.reservoirs.rfc.rfc import MC_RFC
+
+# The compiled hybrid (persistence) reservoir extension is no longer built: it was
+# removed from troute-network's setup.py in #519 after the hybrid reservoir logic was
+# reimplemented in Python (troute.routing.fast_reach.reservoir_hybrid_da). The hybrid
+# kernel tests are kept but skipped unless that extension is present.
+try:
+    from troute.network.reservoirs.hybrid.hybrid import MC_Hybrid
+except ImportError:
+    MC_Hybrid = None
+
+requires_hybrid_kernel = pytest.mark.skipif(
+    MC_Hybrid is None,
+    reason="compiled hybrid reservoir extension (troute.network.reservoirs.hybrid.hybrid) "
+    "is no longer built; hybrid reservoir DA is now pure Python (see #519)",
+)
+
+# MC_Levelpool's wbody_type_code argument: 1 = level pool (as in src/model_reservoir.py).
+LEVELPOOL_WBODY_TYPE_CODE = 1
 
 
 @pytest.fixture()
@@ -49,7 +66,7 @@ def lp_reservoir():
             initial_fractional_depth, 0.0, water_elevation]
 
     upstream_ids = array('l')
-    k = MC_Levelpool(0, lake_number, upstream_ids, args)
+    k = MC_Levelpool(0, lake_number, upstream_ids, args, LEVELPOOL_WBODY_TYPE_CODE)
     yield k
 
 
@@ -78,7 +95,7 @@ def lp_reservoir2():
             initial_fractional_depth, 0.0, water_elevation]
 
     upstream_ids = array('l')
-    k = MC_Levelpool(0, lake_number, upstream_ids, args)
+    k = MC_Levelpool(0, lake_number, upstream_ids, args, LEVELPOOL_WBODY_TYPE_CODE)
     yield k
 
 
@@ -108,7 +125,7 @@ def lp_reservoir3():
             initial_fractional_depth, 0.0, water_elevation]
 
     upstream_ids = array('l')
-    k = MC_Levelpool(0, lake_number, upstream_ids, args)
+    k = MC_Levelpool(0, lake_number, upstream_ids, args, LEVELPOOL_WBODY_TYPE_CODE)
     yield k
 
 @pytest.fixture()
@@ -283,6 +300,7 @@ def test_lp_construction3(lp_reservoir3):
     assert(lp_reservoir3.initial_fractional_depth == pytest.approx(initial_fractional_depth, rel=1e-7) )
 
 
+@requires_hybrid_kernel
 def test_hybrid_construction(hybrid_reservoir):
     """
     test construction of a hybrid reservoir 
@@ -952,6 +970,7 @@ def test_lp3_run(lp_reservoir3):
     assert expected_final_outflow == pytest.approx(out)
     assert expected_final_water_elevation == pytest.approx(water_elevation)
 
+@requires_hybrid_kernel
 def test_compute_hybrid_run(hybrid_reservoir):
     """
     test running a hybrid reservoir
