@@ -15,27 +15,19 @@ Fixtures for setting up various components for testing
 
 _network_types = ["gpkg", "json"]
 
-#With the hydrofabric v1 layout (data/hy_network.gpkg as checked in) the flowpaths
-#layer pattern matches 'flowpath_edge_list', so dx and s0 are lost and routing
-#raises KeyError. strict: remove this case's marker once layer matching handles it.
-_v1_layer_match_bug = pytest.mark.xfail(
-    raises=KeyError,
-    strict=True,
-    reason="HYFeaturesNetwork reads the v1 'flowpath_edge_list' layer as flowpaths",
-)
-_routable_types = _network_types + [pytest.param("gpkg-v1", marks=_v1_layer_match_bug)]
+#'gpkg-v1' routes the checked-in hydrofabric v1 layout (data/hy_network.gpkg),
+#which also has a 'flowpath_edge_list' layer that the flowpaths pattern must not pick.
+_routable_types = _network_types + ["gpkg-v1"]
 
 def current_layout_geopackage(directory):
     """
     Copy the test network into a geopackage with the current hydrofabric layout.
 
     data/hy_network.gpkg was written by make_test_network.py from a hydrofabric v1
-    geopackage, which also has a 'flowpath_edge_list' layer. HYFeaturesNetwork finds
-    layers with an unanchored regex search in stored layer order, and its flowpaths
-    pattern also matches 'flowpath_edge_list' (and 'flowpath_attributes'). So only the
-    'flowpaths' and 'flowpath_attributes' layers are copied, with 'flowpaths' written
-    first, as in the current hydrofabric (e.g. test/LowerColorado_TX_v4).
-    The checked-in v1 layout itself is covered by the 'gpkg-v1' routable case.
+    geopackage, which also has a 'flowpath_edge_list' layer. Only the 'flowpaths' and
+    'flowpath_attributes' layers are copied, with 'flowpaths' written first, as in the
+    current hydrofabric (e.g. test/LowerColorado_TX_v4), so the 'gpkg' case covers the
+    current layout. The checked-in v1 layout itself is covered by the 'gpkg-v1' case.
     """
     source = _workdir.joinpath("data/hy_network.gpkg")
     geo_file = Path(directory).joinpath("hy_network.gpkg")
