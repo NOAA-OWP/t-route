@@ -85,3 +85,12 @@ jobs:
         cd test/LowerColorado_TX_v4
         python -m nwm_routing -f -V4 test_AnA_V4_HYFeature_noDA.yaml
         cd ../..
+
+    - name: Run unit tests
+      run: |
+        # meson and ninja: numpy.f2py needs them on Python 3.12+ to build the
+        # kernel test's demo modules (test_MC_kernel).
+        pip install pytest meson ninja
+        # Run from the repo root so the installed (compiled) packages are imported;
+        # running inside a package directory would import the uncompiled sources.
+        python -m pytest src
