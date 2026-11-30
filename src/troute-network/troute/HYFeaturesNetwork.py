@@ -187,7 +187,7 @@ def read_ngen_waterbody_type_df(parm_file, lake_index_field="wb-id", lake_id_mas
 def read_geo_file(supernetwork_parameters, waterbody_parameters, compute_parameters, cpu_pool):
         
     geo_file_path = supernetwork_parameters["geo_file_path"]
-    flowpaths = lakes = network = pd.DataFrame()
+    flowpaths = lakes = network = nexus = pd.DataFrame()
     
     file_type = Path(geo_file_path).suffix
     if(file_type=='.gpkg'):        
