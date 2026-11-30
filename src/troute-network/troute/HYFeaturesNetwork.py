@@ -23,10 +23,11 @@ __showtiming__ = False
 
 def find_layer_name(layers, pattern):
     """
-    Find a layer name in the list of layers that matches the regex pattern.
+    Find a layer name in the list of layers that fully matches the regex pattern.
+    A full match is required so, e.g., 'flowpaths' does not match 'flowpath-attributes'.
     """
     for layer in layers:
-        if re.search(pattern, layer, re.IGNORECASE):
+        if re.fullmatch(pattern, layer, re.IGNORECASE):
             return layer
     return None
 
