@@ -14,11 +14,6 @@ class bmi_troute(Bmi):
         super(bmi_troute, self).__init__()
         self._model = None
         self._values = {}
-        #self._var_units = {}
-        self._var_loc = "node"
-        self._var_grid_id = 0
-        #self._grids = {}
-        #self._grid_type = {}
 
         self._start_time = 0.0
         self._end_time = np.finfo("d").max
@@ -38,62 +33,15 @@ class bmi_troute(Bmi):
         #'time_units':         '1 hour' #NJF Have to drop the 1 for NGEN to recognize the unit
         'time_units':         'seconds' }
 
-    #---------------------------------------------
-    # Input variable names (CSDMS standard names)
-    #---------------------------------------------
-    _input_var_names = [
-        # segment static variables
-        'segment_id', 
-        'segment_toid',
-        'dx',
-        'n',
-        'ncc',
-        's0',
-        'bw',
-        'tw',
-        'twcc',
-        'alt',
-        'musk',
-        'musx',
-        'cs',
-        # waterbody static variables
-        'waterbody_id',
-        'waterbody_toid',
-        'LkArea',
-        'LkMxE',
-        'OrificeA',
-        'OrificeC',
-        'OrificeE',
-        'WeirC',
-        'WeirE',
-        'WeirL',
-        'ifd',
-        'qd0',
-        'h0',
-        'reservoir_type',
-        # dynamic forcing/DA variables
-        'land_surface_water_source__volume_flow_rate',
-        'upstream_id',
-        'upstream_fvd',
-        'coastal_boundary__depth', 
-        'usgs_gage_observation__volume_flow_rate',
-        'reservoir_usgs_gage_observation__volume_flow_rate',
-        'reservoir_usace_gage_observation__volume_flow_rate', 
-        'rfc_gage_observation__volume_flow_rate', 
-        'lastobs__volume_flow_rate' 
-        ]
-
-    #---------------------------------------------
-    # Output variable names (CSDMS standard names)
-    #---------------------------------------------
-    _output_var_names = ['channel_exit_water_x-section__volume_flow_rate',
-                         'channel_water_flow__speed',
-                         'channel_water__mean_depth',
-                         'lake_water~incoming__volume_flow_rate',
-                         'lake_water~outgoing__volume_flow_rate',
-                         'lake_surface__elevation',
-                         #TODO: add 'assimilated_value' as an output?
-                        ]
+    # Advertise channel forcing and results only. The engine still uses
+    # internal entries for network setup, boundaries, reservoirs, and state.
+    # Callers supply lateral inflow IDs through the existing set_value path.
+    _input_var_names = ["land_surface_water_source__volume_flow_rate"]
+    _output_var_names = [
+        "channel_exit_water_x-section__volume_flow_rate",
+        "channel_water_flow__speed",
+        "channel_water__mean_depth",
+    ]
 
     #------------------------------------------------------
     # Create a Python dictionary that maps CSDMS Standard
@@ -429,7 +377,7 @@ class bmi_troute(Bmi):
         str
             Variable units.
         """
-        return self._var_units[var_name]
+        return self._var_units_map[var_name]
 
     def get_var_nbytes(self, var_name):
         """Get units of variable.
@@ -448,48 +396,25 @@ class bmi_troute(Bmi):
         return np.dtype(self.get_var_type(name)).itemsize
 
     def get_var_location(self, name):
-        return self._var_loc[name]
+        self.get_var_grid(name)
+        return "node"
 
     def get_var_grid(self, var_name):
-        """Grid id for a variable.
-        Parameters
-        ----------
-        var_name : str
-            Name of variable as CSDMS Standard Name.
-        Returns
-        -------
-        int
-            Grid id.
-        """
-        for grid_id, var_name_list in self._grids.items():
-            if var_name in var_name_list:
-                return grid_id
+        # The caller's forcing IDs and the routed output IDs can differ.
+        if var_name in self._input_var_names:
+            return 0
+        if var_name in self._output_var_names:
+            return 1
+        raise KeyError(var_name)
 
     def get_grid_rank(self, grid_id):
-        """Rank of grid.
-        Parameters
-        ----------
-        grid_id : int
-            Identifier of a grid.
-        Returns
-        -------
-        int
-            Rank of grid.
-        """
-        return len(self._model.shape)
+        self.get_grid_type(grid_id)
+        return 1
 
     def get_grid_size(self, grid_id):
-        """Size of grid.
-        Parameters
-        ----------
-        grid_id : int
-            Identifier of a grid.
-        Returns
-        -------
-        int
-            Size of grid.
-        """
-        return int(np.prod(self._model.shape))
+        self.get_grid_type(grid_id)
+        names = self._input_var_names if grid_id == 0 else self._output_var_names
+        return self.get_value_ptr(names[0]).size
 
     def get_value_at_indices(self, var_name, dest, indices):
         """Get values at particular indices.
@@ -525,7 +450,7 @@ class bmi_troute(Bmi):
 
     def get_component_name(self):
         """Name of the component."""
-        return self._name
+        return self._att_map["model_name"]
 
     def get_input_item_count(self):
         """Get names of input variables."""
@@ -544,24 +469,20 @@ class bmi_troute(Bmi):
         return self._output_var_names
 
     def get_grid_shape(self, grid_id, shape):
-        """Number of rows and columns of uniform rectilinear grid."""
-        var_name = self._grids[grid_id][0]
-        shape[:] = self.get_value_ptr(var_name).shape
+        """Length of the forcing or routed segment array."""
+        shape[:] = (self.get_grid_size(grid_id),)
         return shape
 
     def get_grid_spacing(self, grid_id, spacing):
-        """Spacing of rows and columns of uniform rectilinear grid."""
-        spacing[:] = self._model.spacing
-        return spacing
+        raise NotImplementedError("Channel segments do not have uniform spacing.")
 
     def get_grid_origin(self, grid_id, origin):
-        """Origin of uniform rectilinear grid."""
-        origin[:] = self._model.origin
-        return origin
+        raise NotImplementedError("Channel segments do not have a regular grid origin.")
 
     def get_grid_type(self, grid_id):
-        """Type of grid."""
-        return self._grid_type[grid_id]
+        if grid_id not in (0, 1):
+            raise KeyError(grid_id)
+        return "points"
 
     def get_grid_edge_count(self, grid):
         raise NotImplementedError("get_grid_edge_count")

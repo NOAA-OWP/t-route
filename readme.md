@@ -9,8 +9,8 @@ The main work in this fork is:
 
 1. **Compile T-Route for use through BMI**, with the dependencies and routing
    adaptations needed to run the model through that interface.
-2. **Create a runnable BMI smoke test**, using a three-segment model that is
-   also supported in Delft-FEWS through the FEWS-BMI adaptor.
+2. **Create a runnable BMI smoke test**, using a three-segment model to verify the 
+  four exchanged series.
 
 This README focuses on the Delft-FEWS use case. For native T-Route capabilities,
 routing methods, installation, and examples, use the
@@ -70,7 +70,12 @@ for details.
 ## What this fork adds
 
 - Adaptations to the existing BMI routing path, including the missing routing
-  arguments needed by the example.
+  arguments needed by the example. 
+- Adaptations to the current exposed variables. 
+- Changed the exposed variables and grid methods in bmi_troute.py to repair BMI metadata. 
+  Avoid failures on unused variables such as qd0
+  get_var_grid() read an uninitialized _grids, and get_grid_size() expected a model shape 
+  that this routing path doesn’t provide.
 - A FEWS-BMI smoke test with synthetic lateral inflows, using the same three-segment
   model and input/work/output folder layout as the Delft-FEWS integration. Its
   results are the reference for comparing a FEWS-BMI adaptor run with the same inputs.
