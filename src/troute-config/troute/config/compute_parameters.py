@@ -67,11 +67,14 @@ class ComputeParameters(BaseModel):
     """
     compute_nodes: bool = False
     """
-    Should individual river segments be broken up into small "compute" nodes.
+    If True, river segments are split into compute nodes for routing. Outputs, gages and lakes
+    keep using hydrofabric segment ids, which sit on each segment's last node.
     """
-    compute_node_target_length: Optional[float] = 270.0
+    compute_node_target_length: float = 300.0
     """
-    Target length for "compute" nodes.
+    Minimum compute node length in meters: a segment of length L becomes floor(L / target) equal
+    nodes. Muskingum-Cunge keeps a node's travel time at or above dt, so a wave cannot cross a node
+    faster than about its length / dt (1 m/s for 300 m nodes at dt = 300 s).
     """
 
     restart_parameters: "RestartParameters" = Field(default_factory=dict)
