@@ -37,8 +37,9 @@ def find_layer_name(layers, pattern):
 
 def segment_attributes(flowpaths_df, flow_type):
     """
-    Total drainage area and VPU of each routed segment, indexed like the routing
-    key. Used by area-scaled streamflow DA; the routing dataframe drops these columns.
+    Total drainage area, VPU and incremental (local) drainage area of each routed
+    segment, indexed like the routing key. Used by area-scaled streamflow DA; the
+    routing dataframe drops these columns.
     """
     cols = [c for c in ('total_dasqkm', 'vpuid') if c in flowpaths_df.columns]
     if flowpaths_df.empty or flow_type not in flowpaths_df.columns:
@@ -46,7 +47,10 @@ def segment_attributes(flowpaths_df, flow_type):
     key = flowpaths_df[flow_type]
     if 'line' not in flow_type:
         key = key.astype(str).str.replace(r'^.*-', '', regex=True)
-    df = pd.DataFrame(flowpaths_df[cols]).set_axis(key.astype(float).astype('int64').values)
+    # flowlines carry incremental_areasqkm, flowpaths areasqkm
+    incremental = next((c for c in ('incremental_areasqkm', 'areasqkm') if c in flowpaths_df.columns), None)
+    df = pd.DataFrame(flowpaths_df[cols + ([incremental] if incremental else [])])
+    df = df.set_axis(key.astype(float).astype('int64').values).rename(columns={incremental: 'incremental_areasqkm'})
     if 'vpuid' in cols:
         df['vpuid'] = df['vpuid'].astype('category')
     return df[~df.index.duplicated()]
@@ -506,7 +510,7 @@ class HYFeaturesNetwork(AbstractNetwork):
 
     @property
     def segment_attributes(self):
-        """total_dasqkm and vpuid per routed segment (for area-scaled streamflow DA)."""
+        """total_dasqkm and vpuid per routed segment or compute node (for area-scaled streamflow DA)."""
         return self._segment_attributes
     
     
@@ -516,6 +520,7 @@ class HYFeaturesNetwork(AbstractNetwork):
         # Split the network into "compute" nodes
         self._compute_node_crosswalk_df = pd.DataFrame()
         if self.compute_parameters.get("compute_nodes", False):
+            segments = self.dataframe[['key', 'downstream']]
             (
                 self._dataframe, 
                 self._compute_node_crosswalk_df
@@ -524,6 +529,9 @@ class HYFeaturesNetwork(AbstractNetwork):
                     self.compute_parameters.get("compute_node_target_length", 300.0),
                     keep_whole=self.diffusive_domain_segments(),
                     )
+            self._segment_attributes = node_attributes(
+                self._segment_attributes, self._compute_node_crosswalk_df, segments
+                )
         
         # make the flowpath linkage, ignore the terminal nexus
         self._upstream_flowpath_dict = dict(zip(self.dataframe.downstream, self.dataframe.key))
@@ -1505,6 +1513,38 @@ def split_river_segments(
         'is_furthest_downstream': is_last
     })
     return pd.DataFrame(df_expanded), crosswalk_df
+
+def node_attributes(segment_attrs: pd.DataFrame, crosswalk_df: pd.DataFrame, segments: pd.DataFrame) -> pd.DataFrame:
+    """
+    segment_attributes per compute node, with drainage area growing linearly along each segment.
+
+    Like the lateral inflow, area is spread evenly along a segment: node k of n
+    gets A_in + (A_out - A_in) * k / n, where A_out is the segment's total_dasqkm
+    (kept exactly on its last node) and A_in the area entering its top. A_in is
+    A_out minus the incremental area where that is usable, else the summed
+    total_dasqkm of the segments in segments (key, downstream) flowing in, and is
+    clipped to [0, A_out].
+    """
+    if segment_attrs.empty or 'total_dasqkm' not in segment_attrs.columns:
+        return segment_attrs
+    a_out = segment_attrs['total_dasqkm'].astype(np.float64)
+    links = segments.drop_duplicates('key')
+    upstream = pd.Series(a_out.reindex(links['key'].to_numpy()).to_numpy(), index=links['downstream'].to_numpy())
+    a_in = upstream.groupby(level=0).sum().reindex(a_out.index, fill_value=0.0)
+    if 'incremental_areasqkm' in segment_attrs.columns:
+        a_inc = segment_attrs['incremental_areasqkm'].astype(np.float64)
+        a_in = a_in.where(~(np.isfinite(a_inc) & (a_inc >= 0)), a_out - a_inc)
+    a_in = a_in.clip(lower=0.0, upper=a_out)
+
+    original = crosswalk_df['original_key'].to_numpy()
+    group = crosswalk_df.groupby('original_key', sort=False)
+    k = group.cumcount().to_numpy() + 1
+    n = group['key'].transform('size').to_numpy()
+    top, bottom = a_in.reindex(original).to_numpy(), a_out.reindex(original).to_numpy()
+    nodes = segment_attrs.drop(columns='incremental_areasqkm', errors='ignore').reindex(original)
+    nodes['total_dasqkm'] = np.where(k == n, bottom, top + (bottom - top) * k / n)
+    nodes.index = crosswalk_df['key'].to_numpy()
+    return nodes
 
 def fill_node_states(q0: pd.DataFrame, crosswalk_df: pd.DataFrame) -> pd.DataFrame:
     """
