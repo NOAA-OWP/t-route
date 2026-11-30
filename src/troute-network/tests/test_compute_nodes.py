@@ -107,3 +107,35 @@ def test_preprocessed_network_must_match_compute_nodes(segments, tmp_path):
     net.compute_parameters = {"compute_nodes": False}
     with pytest.raises(ValueError, match="built with compute_nodes on"):
         net.read_preprocessed_data()
+
+
+# 6 -> 1 -> 2 -> 3 -> 4 (tailwater); 8 -> 7 (lake) -> 5 -> 3; every segment 1000 m
+DIFF_DS = {6: 1, 1: 2, 2: 3, 3: 4, 4: 0, 8: 7, 7: 5, 5: 3}
+
+
+@pytest.mark.parametrize("heads, expected", [([2], {2, 3, 4}), ([999999, 2], {2, 3, 4, 5, 7})])
+def test_diffusive_domains_stay_whole(tmp_path, heads, expected):
+    yaml = pytest.importorskip("yaml")
+    from troute.nhd_network import reachable, reverse_network
+
+    domain = tmp_path / "domain.yaml"
+    domain.write_text(yaml.safe_dump({4: {"headwater": heads, "rfc": [], "rpu": []}}))
+    keys = sorted(DIFF_DS)
+    net = HYFeaturesNetwork.__new__(HYFeaturesNetwork)
+    net.hybrid_parameters = {"run_hybrid_routing": True, "diffusive_domain": str(domain)}
+    net._dataframe = pd.DataFrame({"key": keys, "downstream": [DIFF_DS[k] for k in keys], "dx": 1000.0,
+                                   "waterbody": [7.0 if k == 7 else np.nan for k in keys]})
+    keep = net.diffusive_domain_segments()
+    assert keep == expected
+
+    # after splitting, the routing scheme's upstream walk finds the same segments
+    nodes, cw = split_river_segments(net._dataframe, 300.0, keep_whole=keep)
+    assert set(cw.loc[~cw["is_furthest_downstream"], "original_key"]) == set(DIFF_DS) - keep
+    ds = dict(zip(nodes["key"], nodes["downstream"]))
+    rconn = reverse_network({k: ([d] if d else []) for k, d in ds.items()})
+    if 999999 in heads:
+        found = reachable(rconn, sources=[4], targets={2, 7})[4]
+    else:
+        found = {2, ds[2], ds[ds[2]]}
+    assert found == expected
+    assert set(rconn[3]) == {2, 5}  # tributaries enter from their outlet nodes

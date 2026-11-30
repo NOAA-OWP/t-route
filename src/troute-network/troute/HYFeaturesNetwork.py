@@ -1,4 +1,5 @@
 from .AbstractNetwork import AbstractNetwork
+from .AbstractRouting import read_diffusive_domain
 import pandas as pd
 import numpy as np
 import geopandas as gpd
@@ -520,7 +521,8 @@ class HYFeaturesNetwork(AbstractNetwork):
                 self._compute_node_crosswalk_df
                 )= split_river_segments(
                     self.dataframe, 
-                    self.compute_parameters.get("compute_node_target_length", 300.0)
+                    self.compute_parameters.get("compute_node_target_length", 300.0),
+                    keep_whole=self.diffusive_domain_segments(),
                     )
         
         # make the flowpath linkage, ignore the terminal nexus
@@ -580,6 +582,34 @@ class HYFeaturesNetwork(AbstractNetwork):
         # Location information will be used to advertise tailwater locations of diffusive domains 
         # to the model engine/coastal models
         self._nexus_latlon = nexus
+
+    def diffusive_domain_segments(self):
+        """
+        Segments of the diffusive domains, found before compute nodes are made.
+
+        Like the routing scheme, this takes the mainstem from a domain's
+        headwater to its tailwater or, when the headwaters include 999999,
+        everything upstream of the tailwater up to the listed ids and lakes.
+        """
+        hybrid = self.hybrid_parameters or {}
+        if not (hybrid.get('run_hybrid_routing', False) and hybrid.get('diffusive_domain')):
+            return set()
+        df = self.dataframe
+        downstream = dict(zip(df['key'], df['downstream']))
+        lakes = set(df.loc[df['waterbody'].notna(), 'key']) if 'waterbody' in df.columns else set()
+        segments = set()
+        for tw, entry in read_diffusive_domain(Path(hybrid['diffusive_domain'])).items():
+            tw, heads = int(tw), [int(h) for h in list(entry.values())[0]]
+            if 999999 in heads:
+                rconn = reverse_network({k: [v] for k, v in downstream.items()})
+                segments |= reachable(rconn, sources=[tw], targets=(set(heads) - {999999}) | lakes)[tw]
+            else:
+                path = [heads[0]]
+                while path[-1] != tw and path[-1] in downstream and downstream[path[-1]] not in path:
+                    path.append(downstream[path[-1]])
+                if path[-1] == tw:
+                    segments |= set(path)
+        return segments
 
     def initial_warmstate_preprocess(self, from_files, value_dict):
         super().initial_warmstate_preprocess(from_files, value_dict)
