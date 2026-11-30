@@ -13,15 +13,7 @@ _workdir=Path(__file__).parent
 Fixtures for setting up various components for testing
 """
 
-#read_geo_file only assigns `nexus` for .gpkg files, so reading .json raises
-#UnboundLocalError. strict: once that is fixed these cases fail as XPASS and
-#this marker should be removed.
-_json_read_bug = pytest.mark.xfail(
-    raises=UnboundLocalError,
-    strict=True,
-    reason="HYFeaturesNetwork.read_geo_file does not define `nexus` for .json geo files",
-)
-_network_types = ["gpkg", pytest.param("json", marks=_json_read_bug)]
+_network_types = ["gpkg", "json"]
 
 #With the hydrofabric v1 layout (data/hy_network.gpkg as checked in) the flowpaths
 #layer pattern matches 'flowpath_edge_list', so dx and s0 are lost and routing
