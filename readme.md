@@ -71,6 +71,8 @@ pyarrow
 deprecated
 ```
 
+T-Route supports Python 3.11 through 3.14.
+
 ## Installation
 
 please see usage and testing below. Standby for docker container instructions in the near future.
@@ -112,10 +114,10 @@ python3 -m nwm_routing -f -V4 test_AnA_V4_HYFeature.yaml
 
 1. **Install Recommended distro:**
    - Download and install WSL2 for your Windows OS
-   - We recommend long-term stable (LTS) Ubuntu distribution 22.04 or 20.04 (24.04 not recommended yet)
+   - We recommend the long-term stable (LTS) Ubuntu distribution 24.04. T-Route supports Python 3.11 through 3.14, and 24.04 ships Python 3.12. Older releases ship an unsupported Python (22.04 has 3.10, 20.04 has 3.8)
    - Open Windows Power Shell and issue
       ``` shell
-      wsl --install Ubuntu-22.04
+      wsl --install Ubuntu-24.04
       ```
    - Enter (root) username and password (2x) of your choice
      
@@ -131,7 +133,7 @@ python3 -m nwm_routing -f -V4 test_AnA_V4_HYFeature.yaml
         ```
       - Install venv:
          ```shell
-         sudo apt install python3.10-venv
+         sudo apt install python3-venv
          ```
       - Create a virtual environment for T-Route (named here 'troute-env1'):
          ```shell
