@@ -124,10 +124,11 @@ class Run:
     network: object
     runtime: Optional[object]
     loops: int = 0
+    excluded: List = field(default_factory=list)  # exclude_ids passed to the output step
 
 
 def run_troute(tmp: Path, mode: str, *, timeslices: Optional[Path], scaling: Optional[dict] = None,
-               method: str = "serial", block_off: bool = False) -> Run:
+               method: str = "serial", block_off: bool = False, compute: Optional[dict] = None) -> Run:
     yaml = pytest.importorskip("yaml")
     main = pytest.importorskip("nwm_routing.__main__")
     from troute.AbstractNetwork import AbstractNetwork
@@ -165,12 +166,16 @@ def run_troute(tmp: Path, mode: str, *, timeslices: Optional[Path], scaling: Opt
             "data_assimilation_parameters": da_block,
         },
     }
+    for key, value in (compute or {}).items():  # extra compute_parameters, dicts merged one level
+        old = cfg["compute_parameters"].get(key)
+        cfg["compute_parameters"][key] = {**old, **value} if isinstance(old, dict) else value
     yfile = tmp / f"run_{len(list(tmp.glob('run_*.yaml')))}.yaml"
     yfile.write_text(yaml.safe_dump(cfg))
 
     loops: List[pd.DataFrame] = []
     depths: List[pd.DataFrame] = []
     q0s: List[pd.DataFrame] = []
+    excluded: List = []
     seen = {}
 
     def collect(run, run_results, *args, **kwargs):
@@ -178,6 +183,7 @@ def run_troute(tmp: Path, mode: str, *, timeslices: Optional[Path], scaling: Opt
         fvd = np.vstack([res[1] for res in run_results])
         loops.append(pd.DataFrame(fvd[:, 0::3].copy(), index=ids).sort_index())
         depths.append(pd.DataFrame(fvd[:, 2::3].copy(), index=ids).sort_index())
+        excluded.append(kwargs.get("exclude_ids"))
 
     orig_new_q0 = AbstractNetwork.new_q0
     orig_build = ScalingDA.build.__func__
@@ -203,7 +209,7 @@ def run_troute(tmp: Path, mode: str, *, timeslices: Optional[Path], scaling: Opt
     depth = pd.concat(depths, axis=1)
     depth.columns = range(depth.shape[1])
     return Run(flow=flow, depth=depth, q0=q0s, network=seen["network"], runtime=seen.get("runtime"),
-               loops=len(loops))
+               loops=len(loops), excluded=excluded)
 
 
 @dataclass

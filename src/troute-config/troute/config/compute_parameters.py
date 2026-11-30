@@ -82,13 +82,6 @@ class ComputeParameters(BaseModel):
     forcing_parameters: "ForcingParameters" = Field(default_factory=dict)
     data_assimilation_parameters: "DataAssimilationParameters" = Field(default_factory=dict)
 
-    @root_validator(skip_on_failure=True)
-    def _scaling_without_compute_nodes(cls, values):
-        streamflow_da = getattr(values.get("data_assimilation_parameters"), "streamflow_da", None)
-        if values.get("compute_nodes") and getattr(streamflow_da, "streamflow_scaling", False):
-            raise ValueError("streamflow_da.streamflow_scaling does not support compute_nodes yet")
-        return values
-
 
 # TODO: determine how to handle context specific required fields
 # TODO: consider other ways to handle wrf hydro fields (i.e. subclass)

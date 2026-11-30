@@ -23,6 +23,9 @@ so no segment is corrected by two gages. Corrected flows are floored at 0 and
 depth follows the flow (h ~ Q ** 0.6, ratio clipped to [1/2, 2]); velocity is
 not changed.
 
+With compute_nodes on, trees run over the nodes; a node's drainage area grows
+linearly along its segment (node_attributes in HYFeaturesNetwork).
+
 The corrected flow is written to the loop's output every loop, but it enters
 the routing state only after the final loop (the hand-off to a following
 forecast). It is enabled by streamflow_da.streamflow_scaling, needs

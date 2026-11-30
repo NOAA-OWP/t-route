@@ -49,10 +49,6 @@ def test_vpu_keys_stay_strings(tmp_path):
     assert p.theta.by_vpu == {"03N": 0.9} and p.theta.per_tree_csv == f
 
 
-def test_not_with_compute_nodes():
+def test_with_compute_nodes():
     da = {"streamflow_da": {"streamflow_nudging": True, "streamflow_scaling": True}}
-    with pytest.raises(ValidationError, match="compute_nodes"):
-        ComputeParameters(compute_nodes=True, data_assimilation_parameters=da)
-    assert ComputeParameters(compute_nodes=False, data_assimilation_parameters=da)
-    da["streamflow_da"]["streamflow_scaling"] = False
     assert ComputeParameters(compute_nodes=True, data_assimilation_parameters=da)

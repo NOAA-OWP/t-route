@@ -15,6 +15,7 @@ import pytest
 from troute.HYFeaturesNetwork import (
     HYFeaturesNetwork,
     fill_node_states,
+    node_attributes,
     redistribute_forcing_values,
     split_river_segments,
 )
@@ -139,3 +140,129 @@ def test_diffusive_domains_stay_whole(tmp_path, heads, expected):
         found = {2, ds[2], ds[ds[2]]}
     assert found == expected
     assert set(rconn[3]) == {2, 5}  # tributaries enter from their outlet nodes
+
+
+# Drainage areas (km2): 10 and 40 are headwaters (30, 20); 20 adds 10, 30 adds 5.
+AREAS = pd.DataFrame({"total_dasqkm": [30.0, 60.0, 65.0, 20.0], "incremental_areasqkm": [30.0, 10.0, 5.0, 20.0],
+                      "vpuid": "01"}, index=[10, 20, 30, 40])
+
+
+@pytest.mark.parametrize("incremental", [True, False])
+def test_node_areas_grow_along_the_segment(segments, incremental):
+    _, cw = split_river_segments(segments, 300.0)
+    attrs = AREAS if incremental else AREAS.drop(columns="incremental_areasqkm")
+    nodes = node_attributes(attrs, cw, segments)
+    assert list(nodes.columns) == ["total_dasqkm", "vpuid"] and nodes.index.tolist() == cw["key"].tolist()
+    area = nodes["total_dasqkm"].groupby(cw["original_key"].to_numpy()).agg(list)
+    np.testing.assert_allclose(area[10], [10.0, 20.0, 30.0])
+    np.testing.assert_allclose(area[20], [55.0, 60.0])  # 50 km2 enters 20
+    assert area[30] == [65.0]
+
+
+def test_node_area_fallbacks_and_clipping(segments):
+    _, cw = split_river_segments(segments, 300.0)
+    attrs = AREAS.copy()
+    attrs.loc[10, "incremental_areasqkm"] = np.nan  # unusable: from the network (headwater, 0)
+    attrs.loc[20, "incremental_areasqkm"] = 500.0  # larger than the total: A_in clipped to 0
+    area = node_attributes(attrs, cw, segments)["total_dasqkm"].groupby(cw["original_key"].to_numpy()).agg(list)
+    np.testing.assert_allclose(area[10], [10.0, 20.0, 30.0])
+    np.testing.assert_allclose(area[20], [30.0, 60.0])
+
+
+def test_scaling_da_spreads_over_nodes(segments):
+    """The gage on 20 corrects 20's first node by the area ratio, then splits at the confluence."""
+    from types import SimpleNamespace
+    from troute.nhd_network import reverse_network
+    from troute.scaling_da.runtime import ScalingDA
+
+    nodes, cw = split_river_segments(segments, 300.0)
+    nodes = nodes.set_index("key")
+    network = SimpleNamespace(
+        reverse_network=reverse_network({k: [d] if d in nodes.index else [] for k, d in nodes["downstream"].items()}),
+        segment_attributes=node_attributes(AREAS, cw, segments), dataframe=nodes[["dx"]],
+        gages={"gages": {20: "01000020"}}, waterbody_connections={}, diffusive_network_data={},
+    )
+    da = {"streamflow_da": {"streamflow_nudging": True, "streamflow_scaling": True,
+                            "streamflow_scaling_parameters": {"theta": {"default": 0.5}}}}
+    rt = ScalingDA.build(network, da, observed={"01000020"})
+    first_of = cw.groupby("original_key")["key"].first()
+    ids = nodes.index.to_numpy(dtype=np.int64)
+    flow = pd.Series(5.0, index=ids)
+    flow[[10, 40]] = [3.0, 1.0]
+    fvd = np.zeros((ids.size, 3), dtype=np.float32)
+    fvd[:, 0], fvd[:, 2] = flow.to_numpy(), 1.0
+    fvd[ids == 20, 0] += 2.0  # published gage flow includes the nudge
+    res = [[ids, fvd, None, (np.array([20]),), None, None, None, None, np.array([[0.0, 2.0]], dtype=np.float32)]]
+    rt.apply(res, dt=300.0, final=False)
+    q = pd.Series(res[0][1][:, 0], index=ids)
+    m = (55.0 / 60.0) ** 0.5
+    assert q[first_of[20]] == pytest.approx(5.0 + 2.0 * m, rel=1e-6)
+    assert q[10] == pytest.approx(3.0 + 2.0 * m * 3.0 / 5.0, rel=1e-6)  # flow split at the confluence
+    assert q[first_of[10]] == pytest.approx(5.0 + 2.0 * m * 0.6 * (10.0 / 30.0) ** 0.5, rel=1e-6)
+    assert q[30] == 5.0
+
+
+# A whole HYFeaturesNetwork from in-memory tables (read_geo_file replaced), with a
+# lake, two gages and a diffusive domain from 3 down to 4:
+#   1 -> 2 (gage) -> 3 (650 m) -> 4 -> outlet;  8 -> [6 -> 7] (lake 900) -> 5 (900 m, gage) -> 3
+NET_DS = {1: 2, 2: 3, 3: 4, 4: 0, 8: 6, 6: 7, 7: 5, 5: 3}
+NET_DX = {1: 1000.0, 2: 1000.0, 3: 650.0, 4: 1000.0, 8: 1000.0, 6: 1000.0, 7: 1000.0, 5: 900.0}
+NET_AREA = {1: 10.0, 2: 20.0, 3: 35.0, 4: 40.0, 5: 12.0, 6: 8.0, 7: 9.0, 8: 5.0}
+NET_INC = {1: 10.0, 2: 10.0, 3: 3.0, 4: 5.0, 5: 3.0, 6: 3.0, 7: 1.0, 8: 5.0}
+
+
+@pytest.mark.parametrize("mode", ["flowpath", "flowline"])
+def test_whole_network(monkeypatch, tmp_path, mode):
+    yaml = pytest.importorskip("yaml")
+    import troute.HYFeaturesNetwork as hyf
+    from troute.scaling_da.runtime import ScalingDA
+
+    keys = sorted(NET_DS)
+    flowpaths = pd.DataFrame({
+        "key": keys, "downstream": [NET_DS[k] for k in keys], "dx": [NET_DX[k] for k in keys], "n": 0.05,
+        "ncc": 0.1, "s0": 0.001, "bw": 10.0, "tw": 15.0, "twcc": 40.0, "musk": 3600.0, "musx": 0.2, "cs": 2.0,
+        "alt": 1.0, "waterbody": [900 if k in (6, 7) else np.nan for k in keys],
+    })
+    lakes = pd.DataFrame({"lake_id": ["900"], "ifd": [0.9], "LkArea": [1.0], "LkMxE": [10.0], "OrificeA": [1.0],
+                          "OrificeC": [0.6], "OrificeE": [1.0], "WeirC": [0.4], "WeirE": [9.0], "WeirL": [10.0]})
+    gages = pd.DataFrame({"hl_class": "gage", "flowpath_id": ["fp-2", "fp-5"],
+                          "hl_reference": ["nwis-01000002", "nwis-01000005"]})
+    outlets = (pd.DataFrame({"flowpath_id": ["fp-2", "fp-5"], "flowline_id": [2, 5], "flowline_toid": [3, 3],
+                             "flowpath_toid": ["nex-3", "nex-3"]})
+               if mode == "flowline" else pd.DataFrame())
+    attrs = pd.DataFrame({"total_dasqkm": NET_AREA, "incremental_areasqkm": NET_INC, "vpuid": "01"})
+    tables = (flowpaths, lakes, gages, pd.DataFrame(), pd.DataFrame(), pd.DataFrame(columns=["id", "toid"]),
+              outlets, attrs)
+    monkeypatch.setattr(hyf, "read_geo_file", lambda *a, **k: tables)
+    domain = tmp_path / "domain.yaml"
+    domain.write_text(yaml.safe_dump({4: {"headwater": [3], "rfc": [], "rpu": []}}))
+    restart = tmp_path / "restart.pkl"
+    pd.DataFrame({"qu0": 1.0, "qd0": [float(k) for k in keys], "h0": 0.5, "time": pd.Timestamp("2019-10-28")},
+                 index=keys).to_pickle(restart)
+    no_res = {"reservoir_persistence_da": {"reservoir_persistence_usgs": False, "reservoir_persistence_usace": False},
+              "reservoir_rfc_da": {"reservoir_rfc_forecasts": False}}
+    net = hyf.HYFeaturesNetwork(
+        supernetwork_parameters={"geo_file_path": "unused.gpkg", "columns": {"key": f"{mode}_id"}},
+        waterbody_parameters={"break_network_at_waterbodies": True},
+        data_assimilation_parameters={"streamflow_da": {"streamflow_nudging": True}, "reservoir_da": no_res},
+        restart_parameters={"lite_channel_restart_file": restart},
+        compute_parameters={"compute_nodes": True, "compute_node_target_length": 300.0},
+        forcing_parameters={}, hybrid_parameters={"run_hybrid_routing": True, "diffusive_domain": domain},
+        preprocessing_parameters={}, output_parameters={},
+    )
+    cw = net._compute_node_crosswalk_df
+    assert cw.groupby("original_key").size().to_dict() == {1: 3, 2: 3, 3: 1, 4: 1, 5: 3, 6: 3, 7: 3, 8: 3}
+    assert net.gages == {"gages": {2: "01000002", 5: "01000005"}}
+    assert net.link_lake_crosswalk == {900: 7}
+    assert net.diffusive_network_data[4]["mainstem_segs"] == [4]
+    assert sorted(net.reverse_network[3]) == [2, 5]
+    seg = cw.set_index("key")["original_key"]
+    np.testing.assert_array_equal(net.q0.loc[seg.index, "qd0"].to_numpy(), seg.to_numpy(dtype=np.float32))
+
+    rt = ScalingDA.build(net, {"streamflow_da": {"streamflow_nudging": True, "streamflow_scaling": True}},
+                         observed={"01000002", "01000005"})
+    trees = {site: sorted(seg.loc[rt.trees.seg[rt.trees.tree == i]]) for i, site in enumerate(rt.trees.sites)}
+    assert trees == {"01000002": [1, 1, 1, 2, 2, 2], "01000005": [5, 5, 5]}
+
+    net.build_qlateral_array({"qlat_const": 3.0, "nts": 12, "qts_subdivisions": 12})
+    assert net.qlateral.iloc[:, 0].groupby(seg.reindex(net.qlateral.index).to_numpy()).sum().loc[5] == 3.0
