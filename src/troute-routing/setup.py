@@ -4,6 +4,7 @@ import sys
 import numpy as np
 from distutils.command.build_ext import build_ext
 import os
+import shutil
 import subprocess
 
 import troute.network as tn
@@ -42,15 +43,25 @@ flibs = {
 #fc = numpy.distutils.fcompiler.FCompiler()
 #fc.customize()
 #fc = fc.executables["compiler_f90"][0]
-fc = os.environ['FC'] if 'FC' in os.environ else os.environ['F90'] if 'F90' in os.environ else subprocess.run(['which', 'fc'], capture_output=True).stdout.decode('UTF-8')[:-1]
-result = subprocess.run([fc, '--version'], stdout=subprocess.PIPE)
-result = result.stdout.decode('utf-8')
+# The Fortran compiler (FC, then F90, then fc/gfortran on PATH) must match the
+# one used to build the Fortran kernels; see compiler.sh.
+fc = os.environ.get('FC') or os.environ.get('F90') or shutil.which('fc') or shutil.which('gfortran')
+if not fc:
+    raise RuntimeError(
+        "No Fortran compiler found: set FC (or F90) to the compiler used to build "
+        "the t-route Fortran kernels, or install gfortran."
+    )
+try:
+    result = subprocess.run(fc.split() + ['--version'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+except OSError as exc:
+    raise RuntimeError("Could not run Fortran compiler FC={!r}: {}".format(fc, exc)) from exc
+result = result.stdout.decode('utf-8', errors='replace')
 if "GNU" in result:
     fcompiler_type = 'gnu95'
 elif "Intel" in result:
     fcompiler_type = 'intel'
 else:
-    raise Exception("Could not identify fortran compiler!")
+    raise Exception("Could not identify fortran compiler {!r}!".format(fc))
 print("Fortran compiler type is: {0}".format(fcompiler_type))
 
 class build_ext_subclass( build_ext ):

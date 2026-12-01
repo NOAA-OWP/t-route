@@ -75,6 +75,9 @@ deprecated
 
 please see usage and testing below. Standby for docker container instructions in the near future.
 
+Build requirements, compiler and NetCDF configuration, environment-variable overrides and
+build error handling are described in [doc/build.md](doc/build.md).
+
 ## Configuration
 
 Currently, there are no specific configuration details. Stand by for updates.

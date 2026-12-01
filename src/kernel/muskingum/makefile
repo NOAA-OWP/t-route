@@ -1,4 +1,5 @@
 # compiler
+F90 ?= gfortran
 FC := $(F90)
 
 # compile flags
@@ -28,7 +29,10 @@ pymc_single_seg.o: pyMCsingleSegStime_NoLoop.f90
 precis.mod: varPrecision.f90
 	$(FC) $(F90FLAGS) $<
 
-install:
+# Fortran module dependencies (needed for parallel make).
+pymc_single_seg.o: mc_single_seg.o
+
+install: reach
 	cp *.o ../../../src/troute-routing/troute/routing/fast_reach
 
 %.o: %.F

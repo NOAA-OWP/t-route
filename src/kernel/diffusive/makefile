@@ -1,4 +1,5 @@
 # compiler
+F90 ?= gfortran
 FC := ${F90}
 
 # compile flags
@@ -25,7 +26,11 @@ pychxsec_lookuptable.o: pychxsec_lookuptable.f90
 	$(FC) $(FCFLAGS) -o $@ $<
 
 
-install:
+# Fortran module dependencies (needed for parallel make).
+pydiffusive.o: diffusive.o
+pychxsec_lookuptable.o: chxsec_lookuptable.o
+
+install: diffusive.o pydiffusive.o chxsec_lookuptable.o pychxsec_lookuptable.o
 	cp *.o ../../../src/troute-routing/troute/routing/fast_reach
 
 clean:

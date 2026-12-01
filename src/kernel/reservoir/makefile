@@ -1,25 +1,39 @@
-NETCDFINC := -I$(NETCDFINC) $(shell nc-config --fflags)
-NETCDFLIB := $(shell nc-config --flibs)
+# Fortran compiler. compiler.sh exports F90; default to gfortran when make is
+# run directly. Compiler-specific flags are chosen from the compiler actually
+# used (F90), not from make's built-in FC (which defaults to f77).
+F90 ?= gfortran
 COMPILER90 = $(F90)
+FCNAME := $(notdir $(firstword $(COMPILER90)))
+
+# NetCDF-Fortran flags. NETCDFINC (exported by compiler.sh) names the directory
+# holding netcdf.mod. Fortran flags come from nf-config (netcdf-fortran):
+# netcdf-c 4.9.x removed nc-config --fflags/--flibs. nc-config is only used as a
+# fallback when it reports Fortran support. Set NETCDF_FFLAGS to bypass discovery.
+NF_CONFIG ?= nf-config
+NETCDF_FFLAGS ?= $(shell $(NF_CONFIG) --fflags 2>/dev/null || { [ "`nc-config --has-fortran 2>/dev/null`" = yes ] && nc-config --fflags 2>/dev/null; })
+NETCDF_INCFLAGS := $(if $(strip $(NETCDFINC)),-I$(strip $(NETCDFINC))) $(NETCDF_FFLAGS)
 
 F90FLAGSGFORTRAN = -w -c -ffree-form -ffree-line-length-none -fconvert=big-endian -frecord-marker=4 -static-libgfortran -lgfortran -lgcc -static-libgcc 
 F90FLAGSINTEL = -free -w -c -O2 -fconvert=big-endian -frecord-marker=4
-ifeq ($(notdir ${FC}), ifort)
+ifeq ($(FCNAME), ifort)
 F90FLAGS = $(F90FLAGSINTEL)
-else ifeq ($(notdir ${FC}), mpiifort)
+else ifeq ($(FCNAME), mpiifort)
 F90FLAGS = $(F90FLAGSINTEL)
 else
 F90FLAGS = $(F90FLAGSGFORTRAN)
 endif
 
-F90FLAGS := -g $(F90FLAGS) $(NETCDFINC) $(NETCDFLIB)  -nodefaultlibs -fPIC
+# NetCDF link flags are not needed here: these rules only compile (-c) and
+# archive; libnetcdff/libnetcdf are linked by src/troute-network/setup.py.
+F90FLAGS := -g $(F90FLAGS) $(NETCDF_INCFLAGS) -nodefaultlibs -fPIC
 ARFLAGS = rc
 
 VPATH = ./Level_Pool ./Persistence_Level_Pool_Hybrid ./RFC_Forecasts
 
-.PHONY: all install install_lp
+.PHONY: all install install_lp install_rfc clean
 
-all: binding_lp.a bind_hybrid.a bind_rfc.a
+# bind_hybrid.a is not built: its rule below is disabled.
+all: binding_lp.a bind_rfc.a
 
 test_main: test_main.o binding_lp.a bind_hybrid.a bind_rfc.a
 	$(COMPILER90) -g -o $@ $^
@@ -28,6 +42,13 @@ test_main.o: test_binding.c
 	$(COMPILER90) -g -c -o $@ $<
 
 module_levelpool.o: module_reservoir.o module_levelpool_properties.o module_levelpool_state.o
+
+# Fortran module dependencies (needed for parallel make).
+module_levelpool_properties.o module_levelpool_state.o: module_reservoir.o
+module_reservoir_utilities.o: module_hydro_stop.o
+module_reservoir_read_rfc_time_series_data.o: module_reservoir_utilities.o
+module_rfc_forecasts_properties.o: module_reservoir.o module_reservoir_utilities.o
+module_rfc_forecasts_state.o: module_reservoir.o module_levelpool.o
 
 #module_persistence_levelpool_hybrid.o: module_reservoir.o module_hydro_stop.o module_reservoir_utilities.o # # # # # #module_persistence_levelpool_hybrid_properties.o module_persistence_levelpool_hybrid_state.o module_levelpool.o #module_reservoir_read_timeslice_data.o
 
@@ -49,10 +70,10 @@ bind_rfc.a: module_reservoir.o module_hydro_stop.o module_reservoir_utilities.o 
 	$(AR) $(ARFLAGS) $@ $^
 
 %.o: %.F
-	$(COMPILER90) $(F90FLAGS) $(NETCDFLIB) -c -o $@ $<
+	$(COMPILER90) $(F90FLAGS) -c -o $@ $<
 
 %.o: %.f90
-	$(COMPILER90) $(F90FLAGS) $(NETCDFLIB) -c -o $@ $<
+	$(COMPILER90) $(F90FLAGS) -c -o $@ $<
 
 #install: binding_lp.a bind_hybrid.a bind_rfc.a
 #install: binding_lp.a bind_rfc.a

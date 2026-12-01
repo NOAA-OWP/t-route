@@ -46,6 +46,11 @@ jobs:
     - name: Install t-route
       run: |
         ./compiler.sh no-e
+
+    - name: Run build regression tests
+      run: |
+        pip install pytest
+        python -m pytest test/build -v
     
     - name: Run V3 Test
       run: |
