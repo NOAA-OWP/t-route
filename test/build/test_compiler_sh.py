@@ -189,3 +189,22 @@ def test_diffusive_compile_failure_stops_build(tree, shims, tmp_path, source):
     assert result.returncode != 0, output(result)
     assert not shims[1].exists(), "pip ran after a failed kernel build"
     assert not any((tree / rel).exists() for rel in RESERVOIR_LIBS)
+
+
+@pytest.mark.parametrize("kernel", ["muskingum", "diffusive", "reservoir"])
+def test_make_clean_failure_stops_build(tree, shims, kernel):
+    real_make = shutil.which("make")
+    write_script(
+        shims[0] / "make",
+        f"""\
+        case "$PWD" in
+          */src/kernel/{kernel})
+            if [ "$1" = clean ]; then echo "fake make: clean failed" >&2; exit 4; fi ;;
+        esac
+        exec {real_make} "$@"
+        """,
+    )
+    result = run_compiler(tree, make_env(shims))
+    assert result.returncode == 4, output(result)
+    assert "fake make: clean failed" in result.stderr
+    assert not shims[1].exists(), "pip ran after a failed clean"
