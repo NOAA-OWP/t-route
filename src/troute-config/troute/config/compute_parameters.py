@@ -466,15 +466,6 @@ class ForcingParameters(BaseModel):
     """
 
     qlat_forcing_sets: Optional[List[QLateralForcingSet]] = None
-    binary_nexus_file_folder: Optional[DirectoryPath] = None
-    """
-    Directory to save converted forcing files. Only needed if running t-route as part of ngen suite AND if t-route is having memory issues.
-    NOTE: Exlpanation: Ngen outputs q_lateral files as 1 file per nexus containing all timesteps. t-route requires 1 file per timestep 
-    containing all locations. If this parameter is omitted or left blank, t-route will simply read in all of ngen's output q_lateral files 
-    into memory and will attempt routing. If the simulation is large (temporally and/or spatially), t-route might crash due to memory issues. 
-    By providing a directory to this parameter, t-route will convert ngen's output q_lateral files into parquet files in the format t-route 
-    needs. Then, during routing, t-route will only read the required parquet files as determined by 'max_loop_size', thus reducing memory.
-    """
     coastal_boundary_input_file: Optional[FilePath] = None
     """
     File containing coastal model output.

@@ -2,14 +2,12 @@ from abc import ABC, abstractmethod
 from functools import partial
 import pandas as pd
 import numpy as np
-import multiprocessing
 from datetime import datetime, timedelta
 
 import os
 import pathlib
 import time
 import logging
-import pyarrow as pa
 import pyarrow.parquet as pq
 import xarray as xr
 from itertools import chain
@@ -770,7 +768,6 @@ class AbstractNetwork(ABC):
             raise AssertionError("Aborting simulation because the qlat_input_folder:", qlat_input_folder,"does not exist. Please check the the nexus_input_folder variable is correctly entered in the .yaml control file") from None
 
         forcing_glob_filter = forcing_parameters["qlat_file_pattern_filter"]
-        binary_folder = forcing_parameters.get('binary_nexus_file_folder', None)
         
         if qlat_input_file:
             filename, extension = os.path.splitext(qlat_input_file)
@@ -799,39 +796,21 @@ class AbstractNetwork(ABC):
                     run_sets[i]['nts'] = int(round((actual_end - start).total_seconds() / dt))
                 
         elif forcing_glob_filter=="nex-*":
-            if binary_folder:
-                print("Reformating qlat nexus files as hourly binary files...")
-                qlat_files = qlat_input_folder.glob(forcing_glob_filter)
-
-                #Check that directory/files specified will work
-                if not binary_folder:
-                    raise(RuntimeError("No output binary qlat folder supplied in config"))
-                elif not os.path.exists(binary_folder):
-                    raise(RuntimeError("Output binary qlat folder supplied in config does not exist"))
-                
-                #Add tnx for backwards compatability
-                qlat_files_list = list(qlat_files) + list(qlat_input_folder.glob('tnx*.csv'))
-                #Convert files to binary hourly files, reset nexus input information
-                qlat_input_folder, forcing_glob_filter = nex_files_to_binary(qlat_files_list, binary_folder)
-                forcing_parameters["qlat_input_folder"] = qlat_input_folder
-                forcing_parameters["qlat_file_pattern_filter"] = forcing_glob_filter
-
-            else:
-                patterns = ("nex-*", "tnx-*")
-                all_files = sorted(chain.from_iterable(qlat_input_folder.glob(p) for p in patterns))
-                final_timestamp = pd.read_csv(all_files[0], header=None, index_col=[0]).tail(1).iloc[0,0]
-                final_timestamp = datetime.strptime(final_timestamp.strip(), "%Y-%m-%d %H:%M:%S")
-                
-                all_files = [os.path.basename(f) for f in all_files]
-                
-                run_sets = [
-                    {
-                        'qlat_files': all_files,
-                        'nts': nts,
-                        'final_timestamp': final_timestamp
-                    }
-                ]
+            patterns = ("nex-*", "tnx-*")
+            all_files = sorted(chain.from_iterable(qlat_input_folder.glob(p) for p in patterns))
+            final_timestamp = pd.read_csv(all_files[0], header=None, index_col=[0]).tail(1).iloc[0,0]
+            final_timestamp = datetime.strptime(final_timestamp.strip(), "%Y-%m-%d %H:%M:%S")
             
+            all_files = [os.path.basename(f) for f in all_files]
+            
+            run_sets = [
+                {
+                    'qlat_files': all_files,
+                    'nts': nts,
+                    'final_timestamp': final_timestamp
+                }
+            ]
+        
         # TODO: Throw errors if insufficient input data are available
         elif run_sets:        
             #FIXME: Change it for hyfeature
@@ -972,68 +951,6 @@ class AbstractNetwork(ABC):
         lat_lon_crs['crs'] = str(lat_lon_crs.crs)
         lat_lon_crs = lat_lon_crs[['lon','lat','crs']]
         self._nexus_latlon = nexus_latlon[['id']].join(lat_lon_crs)
-
-def get_timesteps_from_nex(nexus_files):
-    # Return a list of output files
-    # Open the first nexus file and extract each timestamp
-    output_file_timestamps = []
-    with open(nexus_files[0]) as f:
-        for line in f:
-            output_file_timestamps.append(line.split(',')[1].strip())
-    # Convert and reformat dates in the list
-    output_file_timestamps = [pd.to_datetime(i).strftime("%Y%m%d%H%M") for i in output_file_timestamps]
-
-    # Sort the list
-    output_file_timestamps.sort()
-    return output_file_timestamps
-
-
-def split_csv_file(nexus_file, binary_folder):
-    catchment_id = get_id_from_filename(nexus_file)
-    # Split the csv file into multiple csv files
-    # Unescaped command: awk -F ', ' '{ filename="test/tempfile_"$1".csv"; print "114085, "$NF >> filename; close(filename)}' nex-114085_output.csv
-    cmd = f'awk -F \', \' \'{{ filename="{binary_folder}/tempfile_"$1".csv"; print "{catchment_id}, "$NF >> filename; close(filename) }}\' {nexus_file}'
-    os.system(cmd)
-
-
-def rewrite_to_parquet(file_args, binary_folder):
-    tempfile_id, output_file_id = file_args
-    # Rewrite the csv file to parquet
-    df = pd.read_csv(f'{binary_folder}/tempfile_{tempfile_id}.csv', names=['feature_id', output_file_id])
-    df.set_index('feature_id', inplace=True)  # Set feature_id as the index
-    df[output_file_id] = df[output_file_id].astype(float)  # Convert output_file_id column to float64
-    table_new = pa.Table.from_pandas(df)
-    pq.write_table(table_new, f'{binary_folder}/{output_file_id}NEXOUT.parquet')
-
-
-def nex_files_to_binary(nexus_files, binary_folder):
-    # Get the output files
-    output_timesteps = get_timesteps_from_nex(nexus_files)
-    partial_split_csv_file = partial(split_csv_file, binary_folder=binary_folder)
-    # Split the csv file into multiple csv files
-    with multiprocessing.Pool() as pool:
-        pool.map(partial_split_csv_file, nexus_files)
-
-    # create a list of tuples to simplify pool.map call
-    temp_to_timestep_list = list(enumerate(output_timesteps))
-    
-    partial_rewrite_to_parquet = partial(rewrite_to_parquet, binary_folder=binary_folder)
-    # Rewrite the temp csv files to parquet
-    with multiprocessing.Pool() as pool:
-        pool.map(partial_rewrite_to_parquet, temp_to_timestep_list)
-
-    
-    # Clean up the temp files
-    os.system(f'rm -rf {binary_folder}/tempfile_*.csv')
-    
-    nexus_input_folder = binary_folder
-    forcing_glob_filter = '*NEXOUT.parquet'
-    
-    return nexus_input_folder, forcing_glob_filter
-
-def get_id_from_filename(file_name):
-    id = os.path.splitext(file_name)[0].split('-')[1].split('_')[0]
-    return int(id)
 
 def read_file(file_name):
     extension = file_name.suffix
