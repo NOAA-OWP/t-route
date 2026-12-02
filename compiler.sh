@@ -92,7 +92,7 @@ fi
 if [[ "$build_framework" == true ]]; then
   #creates troute package
   cd $REPOROOT/src/troute-network || exit
-  rm -rf build
+  rm -rf build || exit
 
   if [[ ${WITH_EDITABLE} == true ]]; then
     pip install --no-build-isolation --config-setting='--build-option=--use-cython' --editable . --config-setting='editable_mode=compat' || exit
@@ -104,7 +104,7 @@ fi
 if [[ "$build_routing" == true ]]; then
   #updates troute package with the execution script
   cd $REPOROOT/src/troute-routing || exit
-  rm -rf build
+  rm -rf build || exit
 
   if [[ ${WITH_EDITABLE} == true ]]; then
     pip install --no-build-isolation --config-setting='--build-option=--use-cython' --editable . --config-setting='editable_mode=compat' || exit
