@@ -278,24 +278,26 @@ subroutine secant2_h(z, bw, bfd, twcc, s0, n, ncc, dt, dx, &
     endif
 
     !**MC parameter, X
+    ! X = 0.5*(1 - Q/(T*s0*Ck*dx)), Cunge's value
+    ! see NCAR/wrf_hydro_nwm_public#923 (issue #921).
     if( (h .gt. bfd) .and. (twcc .gt. 0.0_prec) .and. (ncc .gt. 0.0_prec) .and. (Ck .gt. 0.0_prec) ) then !water outside of defined channel
         !H0
         if (interval .eq. upper_interval) then
-            X = min(0.5_prec,max(0.0_prec,0.5_prec*(1.0_prec-(Qj/(2.0_prec*twcc*s0*Ck*dx)))))
+            X = min(0.5_prec,max(0.0_prec,0.5_prec*(1.0_prec-(Qj/(twcc*s0*Ck*dx)))))
         endif
         if (interval .eq. lower_interval) then
         !H
-            X = min(0.5_prec,max(0.25_prec,0.5_prec*(1.0_prec-(((C1*qup)+(C2*quc)+(C3*qdp) + C4)/(2.0_prec*twcc*s0*Ck*dx)))))
+            X = min(0.5_prec,max(0.25_prec,0.5_prec*(1.0_prec-(((C1*qup)+(C2*quc)+(C3*qdp) + C4)/(twcc*s0*Ck*dx)))))
         endif
     else
         if(Ck .gt. 0.0_prec) then
             !H0
             if (interval .eq. upper_interval) then
-                X = min(0.5_prec,max(0.0_prec,0.5_prec*(1.0_prec-(Qj/(2.0_prec*twl*s0*Ck*dx)))))
+                X = min(0.5_prec,max(0.0_prec,0.5_prec*(1.0_prec-(Qj/(twl*s0*Ck*dx)))))
             endif
             !H
             if (interval .eq. lower_interval) then
-                X = min(0.5_prec,max(0.25_prec,0.5_prec*(1.0_prec-(((C1*qup)+(C2*quc)+(C3*qdp) + C4)/(2.0_prec*twl*s0*Ck*dx)))))
+                X = min(0.5_prec,max(0.25_prec,0.5_prec*(1.0_prec-(((C1*qup)+(C2*quc)+(C3*qdp) + C4)/(twl*s0*Ck*dx)))))
             endif
         else
             X = 0.5_prec
