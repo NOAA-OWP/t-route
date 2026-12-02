@@ -47,7 +47,8 @@ class OutputWriter:
                  nexus_dict: Dict, q0: pd.DataFrame,
                  waterbody_df: Optional[pd.DataFrame] = None,
                  waterbody_types_df: Optional[pd.DataFrame] = None,
-                 duplicate_ids_df: Optional[pd.DataFrame] = None,):
+                 duplicate_ids_df: Optional[pd.DataFrame] = None,
+                 rconn: Optional[Dict] = None,):
         
         self._output_cfg = output_cfg
         self._dt = float(dt)
@@ -94,7 +95,7 @@ class OutputWriter:
         self._nc = self._create_netcdf(output_cfg['output_path'], start_time, cfg, duplicate_ids_df)
         
         # Write initial conditions to file
-        self._write_initial_conditions(q0, waterbody_df, rconn)
+        self._write_initial_conditions(q0, waterbody_df, rconn or {})
         
         LOG.info(
             "OutputWriter ready: %s  "

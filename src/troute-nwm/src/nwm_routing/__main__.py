@@ -160,6 +160,7 @@ def main_v04(argv):
             waterbody_df = network.waterbody_dataframe,
             waterbody_types_df = network.waterbody_types_dataframe,
             duplicate_ids_df = network._duplicate_ids_df,
+            rconn = network.reverse_network,
         )
     output_end_time = time.time()
     task_times['output_time'] += output_end_time - output_start_time
