@@ -54,7 +54,7 @@ echo "using NETCDFINC=${NETCDFINC}"
 
 if  [[ "$build_mc_kernel" == true ]]; then
   #building reach and resevoir kernel files .o
-  cd $REPOROOT/src/kernel/muskingum/
+  cd $REPOROOT/src/kernel/muskingum/ || exit
   make clean || exit
   make  || exit
   make install || exit
@@ -62,7 +62,7 @@ fi
 
 if  [[ "$build_diffusive_tulane_kernel" == true ]]; then
   #building reach and resevoir kernel files .o  
-  cd $REPOROOT/src/kernel/diffusive/
+  cd $REPOROOT/src/kernel/diffusive/ || exit
   make clean || exit
   make diffusive.o || exit
   make pydiffusive.o || exit
@@ -72,7 +72,7 @@ if  [[ "$build_diffusive_tulane_kernel" == true ]]; then
 fi
 
 if [[ "$build_reservoir_kernel" == true ]]; then
-  cd $REPOROOT/src/kernel/reservoir/
+  cd $REPOROOT/src/kernel/reservoir/ || exit
   make clean || exit
   #make NETCDFINC=`nc-config --includedir` || exit
   #make binding_lp.a
@@ -85,7 +85,7 @@ fi
 
 if [[ "$build_framework" == true ]]; then
   #creates troute package
-  cd $REPOROOT/src/troute-network
+  cd $REPOROOT/src/troute-network || exit
   rm -rf build
 
   if [[ ${WITH_EDITABLE} == true ]]; then
@@ -97,7 +97,7 @@ fi
 
 if [[ "$build_routing" == true ]]; then
   #updates troute package with the execution script
-  cd $REPOROOT/src/troute-routing
+  cd $REPOROOT/src/troute-routing || exit
   rm -rf build
 
   if [[ ${WITH_EDITABLE} == true ]]; then
@@ -109,7 +109,7 @@ fi
 
 if [[ "$build_config" == true ]]; then
   #updates troute package with the execution script
-  cd $REPOROOT/src/troute-config
+  cd $REPOROOT/src/troute-config || exit
   if [[ ${WITH_EDITABLE} == true ]]; then
     pip install --editable . || exit
   else
@@ -119,7 +119,7 @@ fi
 
 if [[ "$build_nwm" == true ]]; then
   #updates troute package with the execution script
-  cd $REPOROOT/src/troute-nwm
+  cd $REPOROOT/src/troute-nwm || exit
   if [[ ${WITH_EDITABLE} == true ]]; then
     pip install --editable . || exit
   else
