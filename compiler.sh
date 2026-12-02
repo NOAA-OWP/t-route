@@ -15,7 +15,7 @@ build_nwm=true
 
 if [ -z "$FC" ]
 then
-    export FC=gfortran
+    export FC=${FC:-${F90:-gfortran}}
     echo "FC environmental variable not set. Defaulting to FC=${FC}"
 else
     echo "Using environmental Fortran compiler: FC=${FC}"
@@ -23,7 +23,7 @@ fi
 
 if [ -z "$CC" ]
 then
-    CC=gcc
+    export CC=${CC:-gcc}
     echo "CC environmental variable not set. Defaulting to CC=${CC}"
 else
     echo "Using environmental C compiler: CC=${CC}"
