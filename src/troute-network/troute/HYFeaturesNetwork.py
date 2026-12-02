@@ -886,6 +886,71 @@ class HYFeaturesNetwork(AbstractNetwork):
             self._rfc_lake_gage_crosswalk = pd.DataFrame()
             self._rfc_gage_crosswalk = pd.DataFrame()
     
+    def _nexus_qlats_to_segments(self, nexuses_lateralflows_df):
+        """
+        Map lateral inflow keyed by nexus id ('nex-<id>' or 'tnx-<id>') onto routing segments.
+
+        On flowlines, inflow at each nexus is spread over the flowlines draining to it by
+        incremental area. On flowpaths, inflow enters the flowpath downstream of each nexus,
+        and inflow at a terminal nexus is added to the nexus just upstream of it.
+        """
+        # If running on flowlines, we need to redistribute the lateral flow from nexus points to all contributing
+        # flowlines in that catchment (by incremental area ratios).
+        if not self._flowline_area_ratio.empty:
+            time_cols = nexuses_lateralflows_df.columns
+            merged_nexuses_lateralflows_df = nexuses_lateralflows_df.merge(
+                self._flowline_area_ratio,
+                left_index=True, 
+                right_on='flowpath_toid',
+                how='inner'
+            )
+            
+            merged_nexuses_lateralflows_df[time_cols] = merged_nexuses_lateralflows_df[time_cols].multiply(merged_nexuses_lateralflows_df['area_ratio'], axis=0)
+            nexuses_lateralflows_df = merged_nexuses_lateralflows_df.set_index('distribute_to')[time_cols]
+            nexuses_lateralflows_df.index.name = 'feature_id'
+            
+            qlats_df = nexuses_lateralflows_df.groupby(level=0).sum()   
+        else:
+            # Transfer q_lat from nexus to upstream flowpath
+            # qlats_df = nexuses_lateralflows_df.rename(index=self.downstream_flowpath_dict)
+            
+            # Because nexus points share an integer value with the immediate downstream flowpath,
+            # we don't need to do a nexus-to-flowpath transfer if we want nexus q_lateral to enter the
+            # network at the downstream flowpath.
+            
+            # add terminal nexus values to the next upstream nexus point
+            upstream_tnx_connections = self._tnx_upstream_connections.copy()
+            upstream_tnx_connections['dest_id'] = upstream_tnx_connections['id'].str.replace('fp-', 'nex-')
+
+            # Ensure the source 'tnx-' IDs actually exist in the dataframe
+            valid_conns = upstream_tnx_connections[upstream_tnx_connections['toid'].isin(nexuses_lateralflows_df.index)]
+
+            # Extract the 'tnx-' rows that need to be added
+            additions = nexuses_lateralflows_df.loc[valid_conns['toid']].copy()
+
+            # Swap the index of these extracted rows to their new destination 'nex-' IDs
+            additions.index = valid_conns['dest_id']
+
+            # Group by the new index and sum
+            additions = additions.groupby(level=0).sum()
+
+            # Add additions to the main df, creating new 'nex-' rows if they don't already exist
+            nexuses_lateralflows_df = nexuses_lateralflows_df.add(additions, fill_value=0)
+
+            # Drop the tnx- rows now
+            qlats_df = nexuses_lateralflows_df[~nexuses_lateralflows_df.index.str.startswith('tnx-')].copy()
+
+            # Drop "nex-" prefixes and convert to integer
+            qlats_df.index = qlats_df.index.str.replace('nex-', '').astype(int)
+            qlats_df.index.name = 'feature_id'
+        return qlats_df
+
+    @staticmethod
+    def _nexus_key(feature_id):
+        """Return a nexus id as 'nex-<id>' or 'tnx-<id>'; bare numbers are taken as 'nex-'."""
+        key = feature_id.decode() if isinstance(feature_id, bytes) else str(feature_id)
+        return key if key.startswith(('nex-', 'tnx-')) else f"nex-{int(float(key))}"
+
     def build_qlateral_array(self, run,):
         
         # TODO: set default/optional arguments
@@ -914,55 +979,7 @@ class HYFeaturesNetwork(AbstractNetwork):
                 if nexuses_lateralflows_df.index.inferred_type == 'bytes':
                     nexuses_lateralflows_df.index = nexuses_lateralflows_df.index.str.decode('utf-8')
                 
-                # If running on flowlines, we need to redistribute the lateral flow from nexus points to all contributing
-                # flowlines in that catchment (by incremental area ratios).
-                if not self._flowline_area_ratio.empty:
-                    time_cols = nexuses_lateralflows_df.columns
-                    merged_nexuses_lateralflows_df = nexuses_lateralflows_df.merge(
-                        self._flowline_area_ratio,
-                        left_index=True, 
-                        right_on='flowpath_toid',
-                        how='inner'
-                    )
-                    
-                    merged_nexuses_lateralflows_df[time_cols] = merged_nexuses_lateralflows_df[time_cols].multiply(merged_nexuses_lateralflows_df['area_ratio'], axis=0)
-                    nexuses_lateralflows_df = merged_nexuses_lateralflows_df.set_index('distribute_to')[time_cols]
-                    nexuses_lateralflows_df.index.name = 'feature_id'
-                    
-                    qlats_df = nexuses_lateralflows_df.groupby(level=0).sum()   
-                else:
-                    # Transfer q_lat from nexus to upstream flowpath
-                    # qlats_df = nexuses_lateralflows_df.rename(index=self.downstream_flowpath_dict)
-                    
-                    # Because nexus points share an integer value with the immediate downstream flowpath,
-                    # we don't need to do a nexus-to-flowpath transfer if we want nexus q_lateral to enter the
-                    # network at the downstream flowpath.
-                    
-                    # add terminal nexus values to the next upstream nexus point
-                    upstream_tnx_connections = self._tnx_upstream_connections.copy()
-                    upstream_tnx_connections['dest_id'] = upstream_tnx_connections['id'].str.replace('fp-', 'nex-')
-
-                    # Ensure the source 'tnx-' IDs actually exist in the dataframe
-                    valid_conns = upstream_tnx_connections[upstream_tnx_connections['toid'].isin(nexuses_lateralflows_df.index)]
-
-                    # Extract the 'tnx-' rows that need to be added
-                    additions = nexuses_lateralflows_df.loc[valid_conns['toid']].copy()
-
-                    # Swap the index of these extracted rows to their new destination 'nex-' IDs
-                    additions.index = valid_conns['dest_id']
-
-                    # Group by the new index and sum
-                    additions = additions.groupby(level=0).sum()
-
-                    # Add additions to the main df, creating new 'nex-' rows if they don't already exist
-                    nexuses_lateralflows_df = nexuses_lateralflows_df.add(additions, fill_value=0)
-
-                    # Drop the tnx- rows now
-                    qlats_df = nexuses_lateralflows_df[~nexuses_lateralflows_df.index.str.startswith('tnx-')].copy()
-
-                    # Drop "nex-" prefixes and convert to integer
-                    qlats_df.index = qlats_df.index.str.replace('nex-', '').astype(int)
-                    qlats_df.index.name = 'feature_id'
+                qlats_df = self._nexus_qlats_to_segments(nexuses_lateralflows_df)
                 
                 qlats_df = qlats_df[qlats_df.index.isin(self.segment_index)]
                 
@@ -1011,41 +1028,19 @@ class HYFeaturesNetwork(AbstractNetwork):
                     # lateral flows [m^3/s] are stored at NEXUS points with NEXUS ids
                     nexuses_lateralflows_df = pd.concat(dfs, axis=0) 
                     
-                    # add terminal nexus values to the next upstream nexus point
-                    upstream_tnx_connections = self._tnx_upstream_connections.copy()
-                    upstream_tnx_connections['dest_id'] = upstream_tnx_connections['id'].str.replace('fp-', 'nex-')
-
-                    # Ensure the source 'tnx-' IDs actually exist in the dataframe
-                    valid_conns = upstream_tnx_connections[upstream_tnx_connections['toid'].isin(nexuses_lateralflows_df.index)]
-
-                    # Extract the 'tnx-' rows that need to be added
-                    additions = nexuses_lateralflows_df.loc[valid_conns['toid']].copy()
-
-                    # Swap the index of these extracted rows to their new destination 'nex-' IDs
-                    additions.index = valid_conns['dest_id']
-
-                    # Group by the new index and sum
-                    additions = additions.groupby(level=0).sum()
-
-                    # Add additions to the main df, creating new 'nex-' rows if they don't already exist
-                    nexuses_lateralflows_df = nexuses_lateralflows_df.add(additions, fill_value=0)
-
-                    # Drop the tnx- rows now
-                    qlats_df = nexuses_lateralflows_df[~nexuses_lateralflows_df.index.str.startswith('tnx-')].copy()
-
-                    # Drop "nex-" prefixes and convert to integer
-                    qlats_df.index = qlats_df.index.str.replace('nex-', '').astype(int)
+                    qlats_df = self._nexus_qlats_to_segments(nexuses_lateralflows_df)
                 else:
                     for f in qlat_files:
                         df = read_file(f)
-                        df['feature_id'] = df['feature_id'].map(lambda x: int(str(x).removeprefix('nex-')) if str(x).startswith('nex') else int(x))
+                        df['feature_id'] = df['feature_id'].map(self._nexus_key)
                         assert df[
                             "feature_id"
                         ].is_unique, f"'feature_id's must be unique. '{f!s}' contains duplicate 'feature_id's: {pformat(df.loc[df['feature_id'].duplicated(), 'feature_id'].to_list())}"
                         df = df.set_index('feature_id')
                         dfs.append(df)
                 
-                    nexuses_lateralflows_df = pd.concat(dfs, axis=1) 
+                    nexuses_lateralflows_df = pd.concat(dfs, axis=1)
+                    qlats_df = self._nexus_qlats_to_segments(nexuses_lateralflows_df)
                 
                 # Take flowpath ids entering nexus and replace nexus ids by the upstream flowpath ids
                 # qlats_df = nexuses_lateralflows_df.rename(index=self.downstream_flowpath_dict)
