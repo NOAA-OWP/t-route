@@ -795,13 +795,16 @@ class HYFeaturesNetwork(AbstractNetwork):
                 .sort_values(['gage_id', 'feature_id'])
                 .drop_duplicates(['gage_id'], keep='first')
             )
-            dropped = nwis_df[nwis_df.duplicated(['feature_id'], keep='first')]
+            # Select by position, not index label: rows exploded from one hydrolocation
+            # share a label, so dropping by label would also drop the gage we keep.
+            shared = nwis_df.duplicated(['feature_id'], keep='first')
+            dropped = nwis_df[shared]
             if not dropped.empty:
                 LOG.warning(
                     "%d USGS gage(s) share a segment with another USGS gage and are not used "
                     "for nudging: %s", len(dropped), ', '.join(dropped['gage_id'].astype(str))
                 )
-            nwis_df = nwis_df.drop(dropped.index)
+            nwis_df = nwis_df[~shared]
             self._gages = {'gages': dict(zip(nwis_df['feature_id'], nwis_df['gage_id']))}
             
             #FIXME: temporary solution, add canadian gage crosswalk dataframe. This should come from
@@ -816,14 +819,15 @@ class HYFeaturesNetwork(AbstractNetwork):
             # (one gage per segment), kept for a future RFC streamflow DA method.
             rfc_df = gages_df[gages_df['type']=='rfc']
             rfc_lake_df = lake_gage_df[lake_gage_df['type']=='rfc'].sort_values(['lake_id', 'gage_id'])
-            extra = rfc_lake_df[rfc_lake_df.duplicated(['lake_id'], keep='first')]
+            extra_mask = rfc_lake_df.duplicated(['lake_id'], keep='first')
+            extra = rfc_lake_df[extra_mask]
             if not extra.empty:
                 LOG.warning(
                     "%d lake(s) have more than one RFC gage; using the first by gage id. Not used: %s",
                     extra['lake_id'].nunique(), ', '.join(extra['gage_id'].astype(str))
                 )
             rfc_lake_crosswalk = (
-                rfc_lake_df.drop(extra.index)
+                rfc_lake_df[~extra_mask]
                 .rename(columns={'lake_id': 'rfc_lake_id', 'gage_id': 'rfc_gage_id'})
                 .set_index('rfc_lake_id')[['rfc_gage_id']]
             )
