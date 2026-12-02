@@ -83,7 +83,7 @@ if [[ "$build_reservoir_kernel" == true ]]; then
   #make NETCDFINC=`nc-config --includedir` || exit
   #make binding_lp.a
   #make install_lp || exit
-  make
+  make || exit
   make install_lp || exit
   make install_rfc || exit
 
