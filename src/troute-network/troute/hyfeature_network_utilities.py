@@ -113,7 +113,7 @@ def build_da_sets(da_params, run_sets, t0):
             # timestamps of TimeSlice files desired for run set i
             timestamps = pd.date_range(
                 t0 - dt_timeslice * timeslice_pad,
-                run_sets[i].get('timestamps')[1] + dt_timeslice * 4,
+                _run_set_end(run_sets[i]) + dt_timeslice * 4,
                 freq=dt_timeslice
             )
 
@@ -160,9 +160,26 @@ def build_da_sets(da_params, run_sets, t0):
             if LakeOntario_outflow:
                 da_sets[i]['LakeOntario_outflow'] = LakeOntario_outflow                
             # reset initialization time for loop set i+1
-            t0 = run_sets[i].get('timestamps')[1]
+            t0 = _run_set_end(run_sets[i])
             
     return da_sets
+
+def _run_set_end(run_set):
+    """
+    Return the last forcing timestamp of a run set.
+
+    Run sets built from a single forcing file carry 'timestamps' (start, end);
+    the others carry 'final_timestamp'.
+    """
+    timestamps = run_set.get('timestamps')
+    if timestamps is not None:
+        return timestamps[1]
+    if 'final_timestamp' in run_set:
+        return run_set['final_timestamp']
+    raise KeyError(
+        "Run set has neither 'timestamps' nor 'final_timestamp'; "
+        "cannot build data assimilation TimeSlice sets."
+    )
 
 def _check_timeslice_exists(filenames, timeslices_folder):
     """
