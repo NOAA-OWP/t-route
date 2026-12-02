@@ -173,3 +173,19 @@ def test_reservoir_compile_failure_stops_build(tree, shims, tmp_path, source):
     result = run_compiler(tree, make_env(shims, F90=failing_compiler(tmp_path, source)))
     assert result.returncode != 0, output(result)
     assert not shims[1].exists(), "pip ran after a failed kernel build"
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "diffusive.f90",
+        "pydiffusive.f90",
+        "chxsec_lookuptable.f90",
+        "pychxsec_lookuptable.f90",
+    ],
+)
+def test_diffusive_compile_failure_stops_build(tree, shims, tmp_path, source):
+    result = run_compiler(tree, make_env(shims, F90=failing_compiler(tmp_path, source)))
+    assert result.returncode != 0, output(result)
+    assert not shims[1].exists(), "pip ran after a failed kernel build"
+    assert not any((tree / rel).exists() for rel in RESERVOIR_LIBS)
