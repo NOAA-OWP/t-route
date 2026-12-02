@@ -221,3 +221,20 @@ def test_missing_source_directory_stops_before_make(tree, shims, tmp_path):
     assert result.returncode != 0, output(result)
     assert not marker.exists(), "compiler.sh ran make in the caller's directory"
     assert not shims[1].exists()
+
+
+def test_stale_build_dir_removal_failure_stops_build(tree, shims):
+    real_rm = shutil.which("rm")
+    write_script(
+        shims[0] / "rm",
+        f"""\
+        if [ "$*" = "-rf build" ]; then
+          echo "fake rm: cannot remove build" >&2; exit 1
+        fi
+        exec {real_rm} "$@"
+        """,
+    )
+    result = run_compiler(tree, make_env(shims))
+    assert result.returncode != 0, output(result)
+    assert "fake rm: cannot remove build" in result.stderr
+    assert not shims[1].exists(), "pip ran with a stale build/ directory"
