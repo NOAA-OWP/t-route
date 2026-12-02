@@ -19,7 +19,8 @@ VPATH = ./Level_Pool ./Persistence_Level_Pool_Hybrid ./RFC_Forecasts
 
 .PHONY: all install install_lp
 
-all: binding_lp.a bind_hybrid.a bind_rfc.a
+# bind_hybrid.a is not built: its rule below is disabled.
+all: binding_lp.a bind_rfc.a
 
 test_main: test_main.o binding_lp.a bind_hybrid.a bind_rfc.a
 	$(COMPILER90) -g -o $@ $^

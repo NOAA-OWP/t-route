@@ -124,7 +124,7 @@ def failing_compiler(tmp_path, source):
         tmp_path / "failing-fc",
         f"""\
         for a in "$@"; do
-          if [ "$a" = "{source}" ]; then
+          if [ "${{a##*/}}" = "{source}" ]; then
             echo "fake compiler: forced failure on $a" >&2; exit 1
           fi
         done
@@ -148,5 +148,28 @@ def test_build_succeeds(tree, shims):
 def test_muskingum_compile_failure_stops_build(tree, shims, tmp_path):
     fc = failing_compiler(tmp_path, "MCsingleSegStime_f2py_NOLOOP.f90")
     result = run_compiler(tree, make_env(shims, F90=fc))
+    assert result.returncode != 0, output(result)
+    assert not shims[1].exists(), "pip ran after a failed kernel build"
+
+
+def test_reservoir_default_target_is_buildable(shims):
+    result = subprocess.run(
+        ["make", "-B", "-n", "-C", str(REPO / "src/kernel/reservoir"), "all"],
+        env=make_env(shims, NETCDFINC=NETCDF_INCLUDEDIR, F90=GFORTRAN),
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, output(result)
+
+
+def test_build_log_has_no_failed_make_target(tree, shims):
+    result = run_compiler(tree, make_env(shims))
+    assert result.returncode == 0, output(result)
+    assert "No rule to make target" not in output(result)
+
+
+@pytest.mark.parametrize("source", ["module_levelpool.F", "module_rfc_forecasts.F"])
+def test_reservoir_compile_failure_stops_build(tree, shims, tmp_path, source):
+    result = run_compiler(tree, make_env(shims, F90=failing_compiler(tmp_path, source)))
     assert result.returncode != 0, output(result)
     assert not shims[1].exists(), "pip ran after a failed kernel build"
