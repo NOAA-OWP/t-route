@@ -61,7 +61,7 @@ echo "using NETCDFINC=${NETCDFINC}"
 if  [[ "$build_mc_kernel" == true ]]; then
   #building reach and resevoir kernel files .o
   cd $REPOROOT/src/kernel/muskingum/
-  make clean
+  make clean || exit
   make  || exit
   make install || exit
 fi
@@ -69,7 +69,7 @@ fi
 if  [[ "$build_diffusive_tulane_kernel" == true ]]; then
   #building reach and resevoir kernel files .o  
   cd $REPOROOT/src/kernel/diffusive/
-  make clean
+  make clean || exit
   make diffusive.o || exit
   make pydiffusive.o || exit
   make chxsec_lookuptable.o || exit
@@ -79,7 +79,7 @@ fi
 
 if [[ "$build_reservoir_kernel" == true ]]; then
   cd $REPOROOT/src/kernel/reservoir/
-  make clean
+  make clean || exit
   #make NETCDFINC=`nc-config --includedir` || exit
   #make binding_lp.a
   #make install_lp || exit
