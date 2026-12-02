@@ -1,70 +1,34 @@
 # $ python3 -m nwm_routing -f -V4 test_AnA_V4_HYFeature.yaml
-bmi_parameters:
-    #----------
-    flowpath_columns:
-        - 'id'
-        - 'toid'
-        - 'lengthkm'
-    attributes_columns:
-        - 'attributes_id'
-        - 'rl_gages'
-        - 'rl_NHDWaterbodyComID'
-        - 'MusK'
-        - 'MusX'
-        - 'n'
-        - 'So'
-        - 'ChSlp'
-        - 'BtmWdth'
-        - 'nCC'
-        - 'TopWdthCC'
-        - 'TopWdth'
-    waterbody_columns:
-        - 'hl_link'
-        - 'ifd'
-        - 'LkArea'
-        - 'LkMxE'
-        - 'OrificeA'
-        - 'OrificeC'
-        - 'OrificeE'
-        - 'WeirC'
-        - 'WeirE'
-        - 'WeirL'
-    network_columns:
-        - 'network_id'
-        - 'hydroseq'
-        - 'hl_uri'
+# HFv4.0 LowerColorado test domain, flowpath mode, with data assimilation.
 #--------------------------------------------------------------------------------
 log_parameters:
     #----------
     showtiming: True
     log_level : DEBUG
-    #log_directory : Log/
 #--------------------------------------------------------------------------------
 network_topology_parameters:
     #----------
     supernetwork_parameters:
         #----------
-        geo_file_path: domain/LowerColorado_NGEN_v201.gpkg
-        columns: 
-            key: 'id'
-            downstream: 'toid'
-            dx : 'length_m'
+        geo_file_path: domain/LowerColorado_HFv4.gpkg
+        columns:
+            key: 'flowpath_id'
+            downstream: 'flowpath_toid'
+            dx : 'lengthm'
             n : 'n'
             ncc : 'nCC'
             s0 : 'So'
             bw : 'BtmWdth'
-            waterbody : 'rl_NHDWaterbodyComID'
-            gages : 'rl_gages'
+            waterbody : 'lake_id'
             tw : 'TopWdth'
             twcc : 'TopWdthCC'
             musk : 'MusK'
             musx : 'MusX'
             cs : 'ChSlp'
             alt: 'alt'
-            mainstem: 'mainstem'
     waterbody_parameters:
         #----------
-        break_network_at_waterbodies: True  
+        break_network_at_waterbodies: True
 #--------------------------------------------------------------------------------
 compute_parameters:
     #----------
@@ -76,44 +40,30 @@ compute_parameters:
     restart_parameters:
         #----------
         start_datetime              : 2023-04-02_00:00
-        lite_channel_restart_file   : #restart/RESTART.2020082600_DOMAIN1
-        lite_waterbody_restart_file : #restart/waterbody_restart_202006011200
     hybrid_parameters:
-        run_hybrid_routing: True
-        diffusive_domain  : domain/coastal_domain_tw.yaml  
-        use_natl_xsections: True
-        topobathy_domain  : domain/troute_test.parquet
-        run_refactored_network: False
-        refactored_domain: #domain/refactored_coastal_domain_subset.yaml 
-        refactored_topobathy_domain: #domain/refac_final_diffusive_natural_xs.nc 
-        coastal_boundary_domain: domain/coastal_domain_crosswalk.yaml
+        run_hybrid_routing: False
     forcing_parameters:
         #----------
         qts_subdivisions            : 12
         dt                          : 300 # [sec]
-        qlat_input_folder           : channel_forcing 
-        qlat_file_pattern_filter    : "*.CHRTOUT_DOMAIN1.csv"
-        coastal_boundary_input_file : #boundary_forcing  
-        nts                         : 288 # 288 for 1day; 2592 for 9 days
-        max_loop_size               : 24   # [hr]  
+        qlat_input_folder           : channel_forcing
+        qlat_input_file             : LowerColorado_forcing_20230401.nc
+        nts                         : 288 # 288 for 1day
+        max_loop_size               : 24   # [hr]
     data_assimilation_parameters:
         #----------
         usgs_timeslices_folder   : usgs_timeslices/
         usace_timeslices_folder  : usace_timeslices/
-        canada_timeslices_folder  : Canadian_timeslices/
-        LakeOntario_outflow  :  domain/cleaned_lakeOntario.csv
         streamflow_da:
             #----------
             streamflow_nudging            : True
-            diffusive_streamflow_nudging  : False  
-            lastobs_file                  : #lastobs/nudgingLastObs.2023-04-02_00:00:00.nc                
+            diffusive_streamflow_nudging  : False
         reservoir_da:
             #----------
             reservoir_persistence_da:
                 #----------
                 reservoir_persistence_usgs  : True
                 reservoir_persistence_usace : True
-                reservoir_persistence_greatLake : False
             reservoir_rfc_da:
                 #----------
                 reservoir_rfc_forecasts                 : True
@@ -129,10 +79,8 @@ compute_parameters:
 #         lite_restart_output_directory: restart/
 #     lakeout_output: lakeout/
 #     lastobs_output: lastobs/
-#     stream_output : 
+#     stream_output :
 #         stream_output_directory: output/
-#         mask_output: domain/mask_output.yaml
 #         stream_output_time: 1 #[hr] ** Consider `stream_output_time = -1` means save everything in one file **
 #         stream_output_type: '.nc' #please select only between netcdf '.nc' or '.csv' or '.pkl'
-#         stream_output_internal_frequency: 60 #[min] it should be order of 5 minutes. For instance if you want to output every hour put 60    
-
+#         stream_output_internal_frequency: 60 #[min] it should be order of 5 minutes. For instance if you want to output every hour put 60
