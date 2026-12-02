@@ -176,7 +176,7 @@ def read_geopkg(file_path, compute_parameters, waterbody_parameters, supernetwor
     # Replace any 'tnx-*' entries with 'tnx-0' to ensure terminal code masking works later.
     flowpaths_df['flowpath_toid'] = flowpaths_df['flowpath_toid'].str.replace(r'^tnx-\d+', 'tnx-0', regex=True)
 
-    if not hydrolocations.empty and "line" in flow_type:
+    if "line" in flow_type:
         def get_outlet_flowline_per_flowpath(df):
             # Create a lookup mapping every flowline_id to its parent flowpath_id
             id_to_path = df.set_index('flowline_id')['flowpath_id']
@@ -189,7 +189,7 @@ def read_geopkg(file_path, compute_parameters, waterbody_parameters, supernetwor
             is_terminal = df['flowpath_id'] != downstream_flowpath
             
             # Filter and return the results
-            return df[is_terminal][['flowpath_id', 'flowline_id', 'flowline_toid']]
+            return df[is_terminal][['flowpath_id', 'flowline_id', 'flowline_toid', 'flowpath_toid']]
 
         fp_outlet_fl_df = get_outlet_flowline_per_flowpath(flowpaths_df)
     else:
@@ -409,7 +409,7 @@ class HYFeaturesNetwork(AbstractNetwork):
             # Preprocess network objects
             self.preprocess_network(flowpaths, nexus)
             
-            self.crosswalk_nex_flowpath_poi(flowpaths, nexus)
+            self.crosswalk_nex_flowpath_poi(flowpaths, nexus, fp_outlet_fl_df)
 
             # Preprocess waterbody objects
             self.preprocess_waterbodies(lakes, nexus)
@@ -549,16 +549,26 @@ class HYFeaturesNetwork(AbstractNetwork):
         # to the model engine/coastal models
         self._nexus_latlon = nexus
 
-    def crosswalk_nex_flowpath_poi(self, flowpaths, nexus):
+    def crosswalk_nex_flowpath_poi(self, flowpaths, nexus, fp_outlet_fl_df):
+        """
+        Map each nexus ('nex-<id>') to the ids of the segments that flow into it,
+        for nexus output. On flowlines these are the outlet flowlines of the
+        flowpaths draining to the nexus. Terminal nexuses are left out.
+        """
         self._poi_nex_dict = None
-        self._nexus_dict = None
-        # TODO: Revisit this block, do we still need it? -shorvath, June 23 2026
-        # if not flowpaths.empty and not nexus.empty:
-        #     mask_flowpaths = flowpaths['downstream'].str.startswith(('nex-', 'tnex-'))
-        #     filtered_flowpaths = flowpaths[mask_flowpaths]
-        #     self._nexus_dict = filtered_flowpaths.groupby('downstream')['key'].apply(list).to_dict()  ##{id: toid}
-        #     if 'poi_id' in nexus.columns:
-        #         self._poi_nex_dict = nexus.groupby('poi_id')['key'].apply(list).to_dict()
+        if not fp_outlet_fl_df.empty:
+            df = fp_outlet_fl_df[fp_outlet_fl_df['flowpath_toid'].str.startswith('nex-')]
+            segments = df['flowline_id'].astype(float).astype(int).astype(str)
+            self._nexus_dict = segments.groupby(df['flowpath_toid']).apply(list).to_dict()
+        elif not flowpaths.empty:
+            # On flowpaths, 'downstream' holds the nexus number; terminal nexuses are 0.
+            # preprocess_network may already have moved 'key' into the index.
+            df = flowpaths if 'key' in flowpaths.columns else flowpaths.reset_index()
+            df = df[df['downstream'] != 0]
+            nexus_ids = 'nex-' + df['downstream'].astype(str)
+            self._nexus_dict = df['key'].astype(str).groupby(nexus_ids).apply(list).to_dict()
+        else:
+            self._nexus_dict = {}
 
     def preprocess_waterbodies(self, lakes, nexus):
         # If waterbodies are being simulated, create waterbody dataframes and dictionaries

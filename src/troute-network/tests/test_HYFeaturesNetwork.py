@@ -110,7 +110,10 @@ def test_init(network):
     #errors in init will be caught and shown in the test
     #this test just gives a clear indication that inititalization
     #is working, instead of infering it from non failure of the fixture creation
-    pass
+    #every nexus maps to segments that exist in the network
+    assert network.nexus_dict
+    segments = set(network.dataframe.index)
+    assert all(int(s) in segments for ids in network.nexus_dict.values() for s in ids)
 
 @pytest.mark.parametrize("network", _network_types, indirect=True)
 def test_routable(network, data_assimilation_parameters):
