@@ -1,74 +1,43 @@
 import pytest
 from datetime import datetime
 from pathlib import Path
-import geopandas as gpd
 import pandas as pd
 from troute.HYFeaturesNetwork import HYFeaturesNetwork
 from troute.routing.compute import compute_nhd_routing_v02
 #set the workdir relative to this test config
 #and use that to look for test data
 _workdir=Path(__file__).parent
+_lower_colorado = _workdir.parents[2].joinpath("test", "LowerColorado_TX_v4")
 
 """
 Fixtures for setting up various components for testing
 """
 
-_network_types = ["gpkg", "json"]
+#route the checked-in HFv4.0 LowerColorado domain on flowpaths and on flowlines
+_network_types = ["flowpath", "flowline"]
 
-#'gpkg-v1' routes the checked-in hydrofabric v1 layout (data/hy_network.gpkg),
-#which also has a 'flowpath_edge_list' layer that the flowpaths pattern must not pick.
-_routable_types = _network_types + ["gpkg-v1"]
-
-def current_layout_geopackage(directory):
-    """
-    Copy the test network into a geopackage with the current hydrofabric layout.
-
-    data/hy_network.gpkg was written by make_test_network.py from a hydrofabric v1
-    geopackage, which also has a 'flowpath_edge_list' layer. Only the 'flowpaths' and
-    'flowpath_attributes' layers are copied, with 'flowpaths' written first, as in the
-    current hydrofabric (e.g. test/LowerColorado_TX_v4), so the 'gpkg' case covers the
-    current layout. The checked-in v1 layout itself is covered by the 'gpkg-v1' case.
-    """
-    source = _workdir.joinpath("data/hy_network.gpkg")
-    geo_file = Path(directory).joinpath("hy_network.gpkg")
-    for layer in ("flowpaths", "flowpath_attributes"):
-        gpd.read_file(source, layer=layer).to_file(geo_file, layer=layer, driver="GPKG")
-    return geo_file
-
-def supernetwork_parameters(type, tmp_path):
-    if( type == 'gpkg'):
-       geo_file =  current_layout_geopackage(tmp_path)
-       edge_list = None
-    elif( type == 'gpkg-v1'):
-       geo_file =  _workdir.joinpath("data/hy_network.gpkg")
-       edge_list = None
-    elif( type == 'json'):
-        geo_file =  _workdir.joinpath("data/flowpath_attributes.json")
-        edge_list = _workdir.joinpath("data/flowpath_edge_list.json")
+def supernetwork_parameters(type):
     params = {
         "title_string":"HY_Features Test",
-        "geo_file_path":geo_file,
-        "flowpath_edge_list":edge_list,
+        "geo_file_path":_lower_colorado.joinpath("domain", "LowerColorado_HFv4.gpkg"),
         "columns": {
-            #link????
-            "key": "id",
-            "downstream": "toid",
-            "dx": "lengthkm",
-            "n": "n",  # TODO: rename to `manningn`
-            "ncc": "nCC",  # TODO: rename to `mannningncc`
-            "s0": "slope_percent",  # TODO: rename to `bedslope`
-            "bw": "BtmWdth",  # TODO: rename to `bottomwidth`
-            "waterbody": "NHDWaterbodyComID",
-            "tw": "TopWdth",  # TODO: rename to `topwidth`
-            "twcc": "TopWdthCC",  # TODO: rename to `topwidthcc`
-            #alt: "alt",
+            "key": f"{type}_id",
+            "downstream": f"{type}_toid",
+            "dx": "lengthm",
+            "n": "n",
+            "ncc": "nCC",
+            "s0": "So",
+            "bw": "BtmWdth",
+            "waterbody": "lake_id",
+            "tw": "TopWdth",
+            "twcc": "TopWdthCC",
             "musk": "MusK",
             "musx": "MusX",
-            "cs": "ChSlp"  # TODO: rename to `sideslope`
+            "cs": "ChSlp",
+            "alt": "alt",
         },
         "waterbody_null_code": -9999,
         "terminal_code": 0,
-        "waterbody_null_code": -9999,
         "driver_string": "NetCDF",
         "layer_string": 0
     }
@@ -100,24 +69,26 @@ def compute_parameters():
 @pytest.fixture
 def forcing_parameters():
     return {
-        "qlat_input_folder": _workdir.joinpath("data"),
-        "qlat_file_pattern_filter": "nex-*",
+        "qlat_input_folder": _lower_colorado.joinpath("channel_forcing"),
+        "qlat_input_file": "LowerColorado_forcing_20230401.nc",
+        "qlat_file_pattern_filter": "*NEXOUT",
         "dt": 300,
         "nts": 40,
         "qts_subdivisions": 12,
+        "max_loop_size": 24,
     }
 
 @pytest.fixture
 def restart_parameters():
-    #first timestamp in data/nex-*_output.csv
-    return {"start_datetime": datetime(2015, 12, 1)}
+    #first timestamp in the channel forcing file
+    return {"start_datetime": datetime(2023, 4, 1)}
 
 @pytest.fixture
-def network(request, tmp_path, waterbody_parameters, data_assimilation_parameters, restart_parameters,
+def network(request, waterbody_parameters, data_assimilation_parameters, restart_parameters,
             compute_parameters, forcing_parameters):
     type = request.param
     network = HYFeaturesNetwork(
-        supernetwork_parameters(type, tmp_path),
+        supernetwork_parameters(type),
         waterbody_parameters,
         data_assimilation_parameters,
         restart_parameters,
@@ -141,7 +112,7 @@ def test_init(network):
     #is working, instead of infering it from non failure of the fixture creation
     pass
 
-@pytest.mark.parametrize("network", _routable_types, indirect=True)
+@pytest.mark.parametrize("network", _network_types, indirect=True)
 def test_routable(network, data_assimilation_parameters):
         #This is really more of an integration test
         #but it is here to ensure that the data structure works as intended
