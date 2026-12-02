@@ -64,10 +64,10 @@ if  [[ "$build_diffusive_tulane_kernel" == true ]]; then
   #building reach and resevoir kernel files .o  
   cd $REPOROOT/src/kernel/diffusive/
   make clean
-  make diffusive.o
-  make pydiffusive.o
-  make chxsec_lookuptable.o
-  make pychxsec_lookuptable.o
+  make diffusive.o || exit
+  make pydiffusive.o || exit
+  make chxsec_lookuptable.o || exit
+  make pychxsec_lookuptable.o || exit
   make install || exit
 fi
 
