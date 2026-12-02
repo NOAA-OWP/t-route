@@ -223,29 +223,6 @@ def read_geopkg(file_path, compute_parameters, waterbody_parameters, supernetwor
     
     return flowpaths, lakes, hydrolocations, nexus, flowline_area_ratio, tnx_upstream_connections, fp_outlet_fl_df
 
-def read_json(file_path, edge_list):
-    dfs = []
-    with open(edge_list) as edge_file:
-        edge_data = json.load(edge_file)
-        edge_map = {}
-        wb_id, toid = edge_data[0].keys()
-        for id_dict in edge_data:
-            edge_map[ id_dict[wb_id] ] = id_dict[toid]
-        with open(file_path) as data_file:
-            json_data = json.load(data_file)  
-            for key_wb, value_params in json_data.items():
-                df = pd.json_normalize(value_params)
-                df[wb_id] = key_wb
-                df[toid] = edge_map[key_wb]
-                dfs.append(df)
-        df_main = pd.concat(dfs, ignore_index=True)
-
-    return df_main
-
-def read_geojson(file_path):
-    flowpaths = gpd.read_file(file_path)
-    return flowpaths
-
 def numeric_id(flowpath):
     if isinstance(flowpath['key'], str):
         id = flowpath['key'].split('-')[-1]
@@ -307,27 +284,18 @@ def read_ngen_waterbody_type_df(parm_file, lake_index_field="wb-id", lake_id_mas
     return df
 
 def read_geo_file(supernetwork_parameters, waterbody_parameters, compute_parameters, cpu_pool):
-        
     geo_file_path = supernetwork_parameters["geo_file_path"]
-    flowpaths = lakes = hydrolocations = network = nexus = pd.DataFrame()
-    
-    file_type = Path(geo_file_path).suffix
-    if(file_type=='.gpkg'):        
-        flowpaths, lakes, hydrolocations, nexus, flowline_area_ratio, tnx_upstream_connections, fp_outlet_fl_df = read_geopkg(
-            geo_file_path,
-            compute_parameters,
-            waterbody_parameters,
-            supernetwork_parameters,
-            cpu_pool)
-    elif(file_type == '.json'):
-        edge_list = supernetwork_parameters['flowpath_edge_list']
-        flowpaths = read_json(geo_file_path, edge_list)
-    elif(file_type=='.geojson'):
-        flowpaths = read_geojson(geo_file_path)
-    else:
-        raise RuntimeError("Unsupported file type: {}".format(file_type))
-    
-    return flowpaths, lakes, hydrolocations, nexus, flowline_area_ratio, tnx_upstream_connections, fp_outlet_fl_df
+    if Path(geo_file_path).suffix != '.gpkg':
+        raise RuntimeError(
+            f"Unsupported hydrofabric file {geo_file_path}: HYFeatures networks need an "
+            "HFv4.0 or later GeoPackage (.gpkg). Use t-route v2.4.1 for older hydrofabrics."
+        )
+    return read_geopkg(
+        geo_file_path,
+        compute_parameters,
+        waterbody_parameters,
+        supernetwork_parameters,
+        cpu_pool)
 
 def load_bmi_data(value_dict, bmi_parameters,): 
     # Get the column names that we need from each table of the geopackage
