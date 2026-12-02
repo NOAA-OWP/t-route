@@ -149,11 +149,12 @@ subroutine submuskingcunge(    &
             Km = dt
           endif
 
+          ! X from Cunge; see NCAR/wrf_hydro_nwm_public#923 (issue #921)
           if(h_0 .gt. bfd) then !water outside of defined channel
-             X = min(0.5,max(0.0,0.5*(1-(Qj_0/(2.0*TwCC*So*Ck*dx)))))
+             X = min(0.5,max(0.0,0.5*(1-(Qj_0/(TwCC*So*Ck*dx)))))
           else
             if(Ck .gt. 0.0) then
-              X = min(0.5,max(0.0,0.5*(1-(Qj_0/(2.0*Twl*So*Ck*dx)))))
+              X = min(0.5,max(0.0,0.5*(1-(Qj_0/(Twl*So*Ck*dx)))))
             else
               X = 0.5
             endif
@@ -219,13 +220,14 @@ subroutine submuskingcunge(    &
            else
             Km = dt
            endif
+          ! X from Cunge; see NCAR/wrf_hydro_nwm_public#923 (issue #921)
           if(h .gt. bfd) then !water outside of defined channel
-            X = min(0.5,max(0.25,0.5*(1-(((C1*qup)+(C2*quc)+(C3*qdp) + C4)/(2.0*TwCC*So*Ck*dx)))))
+            X = min(0.5,max(0.25,0.5*(1-(((C1*qup)+(C2*quc)+(C3*qdp) + C4)/(TwCC*So*Ck*dx)))))
 
           else
 
             if(Ck .gt. 0.0) then
-             X = min(0.5,max(0.25,0.5*(1-(((C1*qup)+(C2*quc)+(C3*qdp) + C4)/(2.0*Twl*So*Ck*dx)))))
+             X = min(0.5,max(0.25,0.5*(1-(((C1*qup)+(C2*quc)+(C3*qdp) + C4)/(Twl*So*Ck*dx)))))
             else
              X = 0.5
             endif
