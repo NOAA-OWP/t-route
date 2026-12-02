@@ -208,3 +208,16 @@ def test_make_clean_failure_stops_build(tree, shims, kernel):
     assert result.returncode == 4, output(result)
     assert "fake make: clean failed" in result.stderr
     assert not shims[1].exists(), "pip ran after a failed clean"
+
+
+def test_missing_source_directory_stops_before_make(tree, shims, tmp_path):
+    # REPOROOT is the current directory; from elsewhere every `cd` fails.
+    # compiler.sh must stop instead of running make in the wrong directory.
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    marker = elsewhere / "make-ran-here"
+    (elsewhere / "makefile").write_text(f"clean:\n\ttouch {marker}\n")
+    result = run_compiler(tree, make_env(shims), cwd=elsewhere)
+    assert result.returncode != 0, output(result)
+    assert not marker.exists(), "compiler.sh ran make in the caller's directory"
+    assert not shims[1].exists()
