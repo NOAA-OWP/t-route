@@ -15,7 +15,7 @@ build_nwm=true
 
 if [ -z "$FC" ]
 then
-    FC=gfortran
+    export FC=gfortran
     echo "FC environmental variable not set. Defaulting to FC=${FC}"
 else
     echo "Using environmental Fortran compiler: FC=${FC}"
