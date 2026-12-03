@@ -1,3 +1,6 @@
+#!/bin/bash
+set -e
+
 #TODO add options for clean/noclean, make/nomake, cython/nocython
 #TODO include instuctions on blowing away entire package for fresh install e.g. rm -r ~/venvs/mesh/lib/python3.6/site-packages/troute/*
 #set root folder of github repo (should be named t-route)
@@ -60,75 +63,75 @@ echo "using NETCDFINC=${NETCDFINC}"
 
 if  [[ "$build_mc_kernel" == true ]]; then
   #building reach and resevoir kernel files .o
-  cd $REPOROOT/src/kernel/muskingum/ || exit
-  make clean || exit
-  make  || exit
-  make install || exit
+  cd $REPOROOT/src/kernel/muskingum/
+  make clean
+  make
+  make install
 fi
 
 if  [[ "$build_diffusive_tulane_kernel" == true ]]; then
   #building reach and resevoir kernel files .o  
-  cd $REPOROOT/src/kernel/diffusive/ || exit
-  make clean || exit
-  make diffusive.o || exit
-  make pydiffusive.o || exit
-  make chxsec_lookuptable.o || exit
-  make pychxsec_lookuptable.o || exit
-  make install || exit
+  cd $REPOROOT/src/kernel/diffusive/
+  make clean
+  make diffusive.o
+  make pydiffusive.o
+  make chxsec_lookuptable.o
+  make pychxsec_lookuptable.o
+  make install
 fi
 
 if [[ "$build_reservoir_kernel" == true ]]; then
-  cd $REPOROOT/src/kernel/reservoir/ || exit
-  make clean || exit
-  #make NETCDFINC=`nc-config --includedir` || exit
+  cd $REPOROOT/src/kernel/reservoir/
+  make clean
+  #make NETCDFINC=`nc-config --includedir`
   #make binding_lp.a
-  #make install_lp || exit
-  make || exit
-  make install_lp || exit
-  make install_rfc || exit
+  #make install_lp
+  make
+  make install_lp
+  make install_rfc
 
 fi
 
 if [[ "$build_framework" == true ]]; then
   #creates troute package
-  cd $REPOROOT/src/troute-network || exit
-  rm -rf build || exit
+  cd $REPOROOT/src/troute-network
+  rm -rf build
 
   if [[ ${WITH_EDITABLE} == true ]]; then
-    pip install --no-build-isolation --config-setting='--build-option=--use-cython' --editable . --config-setting='editable_mode=compat' || exit
+    pip install --no-build-isolation --config-setting='--build-option=--use-cython' --editable . --config-setting='editable_mode=compat'
   else
-    pip install --no-build-isolation --config-setting='--build-option=--use-cython' . || exit
+    pip install --no-build-isolation --config-setting='--build-option=--use-cython' .
   fi
 fi
 
 if [[ "$build_routing" == true ]]; then
   #updates troute package with the execution script
-  cd $REPOROOT/src/troute-routing || exit
-  rm -rf build || exit
+  cd $REPOROOT/src/troute-routing
+  rm -rf build
 
   if [[ ${WITH_EDITABLE} == true ]]; then
-    pip install --no-build-isolation --config-setting='--build-option=--use-cython' --editable . --config-setting='editable_mode=compat' || exit
+    pip install --no-build-isolation --config-setting='--build-option=--use-cython' --editable . --config-setting='editable_mode=compat'
   else
-    pip install --no-build-isolation --config-setting='--build-option=--use-cython' . || exit
+    pip install --no-build-isolation --config-setting='--build-option=--use-cython' .
   fi
 fi
 
 if [[ "$build_config" == true ]]; then
   #updates troute package with the execution script
-  cd $REPOROOT/src/troute-config || exit
+  cd $REPOROOT/src/troute-config
   if [[ ${WITH_EDITABLE} == true ]]; then
-    pip install --editable . || exit
+    pip install --editable .
   else
-    pip install . || exit
+    pip install .
   fi
 fi
 
 if [[ "$build_nwm" == true ]]; then
   #updates troute package with the execution script
-  cd $REPOROOT/src/troute-nwm || exit
+  cd $REPOROOT/src/troute-nwm
   if [[ ${WITH_EDITABLE} == true ]]; then
-    pip install --editable . || exit
+    pip install --editable .
   else
-    pip install . || exit
+    pip install .
   fi
 fi
