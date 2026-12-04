@@ -114,7 +114,7 @@ def test_preprocessed_network_must_match_compute_nodes(segments, tmp_path):
 DIFF_DS = {6: 1, 1: 2, 2: 3, 3: 4, 4: 0, 8: 7, 7: 5, 5: 3}
 
 
-@pytest.mark.parametrize("heads, expected", [([2], {2, 3, 4}), ([999999, 2], {2, 3, 4, 5, 7})])
+@pytest.mark.parametrize("heads, expected", [([2], {2, 3, 4}), (["upstream", 2], {2, 3, 4, 5, 7})])
 def test_diffusive_domains_stay_whole(tmp_path, heads, expected):
     yaml = pytest.importorskip("yaml")
     from troute.nhd_network import reachable, reverse_network
@@ -134,12 +134,22 @@ def test_diffusive_domains_stay_whole(tmp_path, heads, expected):
     assert set(cw.loc[~cw["is_furthest_downstream"], "original_key"]) == set(DIFF_DS) - keep
     ds = dict(zip(nodes["key"], nodes["downstream"]))
     rconn = reverse_network({k: ([d] if d else []) for k, d in ds.items()})
-    if 999999 in heads:
+    if "upstream" in heads:
         found = reachable(rconn, sources=[4], targets={2, 7})[4]
     else:
         found = {2, ds[2], ds[ds[2]]}
     assert found == expected
     assert set(rconn[3]) == {2, 5}  # tributaries enter from their outlet nodes
+
+
+def test_999999_is_an_ordinary_headwater_id(tmp_path):
+    yaml = pytest.importorskip("yaml")
+    domain = tmp_path / "domain.yaml"
+    domain.write_text(yaml.safe_dump({4: {"headwater": [999999], "rfc": [], "rpu": []}}))
+    net = HYFeaturesNetwork.__new__(HYFeaturesNetwork)
+    net.hybrid_parameters = {"run_hybrid_routing": True, "diffusive_domain": str(domain)}
+    net._dataframe = pd.DataFrame({"key": [1, 999999, 3, 4], "downstream": [999999, 3, 4, 0], "dx": 1000.0})
+    assert net.diffusive_domain_segments() == {999999, 3, 4}
 
 
 # Drainage areas (km2): 10 and 40 are headwaters (30, 20); 20 adds 10, 30 adds 5.
@@ -211,8 +221,9 @@ NET_AREA = {1: 10.0, 2: 20.0, 3: 35.0, 4: 40.0, 5: 12.0, 6: 8.0, 7: 9.0, 8: 5.0}
 NET_INC = {1: 10.0, 2: 10.0, 3: 3.0, 4: 5.0, 5: 3.0, 6: 3.0, 7: 1.0, 8: 5.0}
 
 
+@pytest.mark.parametrize("heads", [[3], ["upstream", 3]])
 @pytest.mark.parametrize("mode", ["flowpath", "flowline"])
-def test_whole_network(monkeypatch, tmp_path, mode):
+def test_whole_network(monkeypatch, tmp_path, mode, heads):
     yaml = pytest.importorskip("yaml")
     import troute.HYFeaturesNetwork as hyf
     from troute.scaling_da.runtime import ScalingDA
@@ -235,7 +246,7 @@ def test_whole_network(monkeypatch, tmp_path, mode):
               outlets, attrs)
     monkeypatch.setattr(hyf, "read_geo_file", lambda *a, **k: tables)
     domain = tmp_path / "domain.yaml"
-    domain.write_text(yaml.safe_dump({4: {"headwater": [3], "rfc": [], "rpu": []}}))
+    domain.write_text(yaml.safe_dump({4: {"headwater": heads, "rfc": [], "rpu": []}}))
     restart = tmp_path / "restart.pkl"
     pd.DataFrame({"qu0": 1.0, "qd0": [float(k) for k in keys], "h0": 0.5, "time": pd.Timestamp("2019-10-28")},
                  index=keys).to_pickle(restart)
@@ -254,8 +265,10 @@ def test_whole_network(monkeypatch, tmp_path, mode):
     assert cw.groupby("original_key").size().to_dict() == {1: 3, 2: 3, 3: 1, 4: 1, 5: 3, 6: 3, 7: 3, 8: 3}
     assert net.gages == {"gages": {2: "01000002", 5: "01000005"}}
     assert net.link_lake_crosswalk == {900: 7}
-    assert net.diffusive_network_data[4]["mainstem_segs"] == [4]
-    assert sorted(net.reverse_network[3]) == [2, 5]
+    # the walk from headwater 3 leaves 3 to MC as the upstream boundary; the upstream walk keeps it
+    assert sorted(net.diffusive_network_data[4]["mainstem_segs"]) == ([4] if heads == [3] else [3, 4])
+    # MC tributaries enter the domain from their outlet nodes, which keep the segment ids
+    assert sorted(net.diffusive_network_data[4]["tributary_segments"]) == ([3] if heads == [3] else [2, 5])
     seg = cw.set_index("key")["original_key"]
     np.testing.assert_array_equal(net.q0.loc[seg.index, "qd0"].to_numpy(), seg.to_numpy(dtype=np.float32))
 
