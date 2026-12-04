@@ -11,6 +11,10 @@ from troute.nhd_network_utilities_v02 import organize_independent_networks, buil
 
 LOG = logging.getLogger('')
 
+# A headwater entry in a diffusive domain file that means: take every segment
+# upstream of the tailwater, up to the other listed headwaters and any lake.
+UPSTREAM = 'upstream'
+
 def read_diffusive_domain(domain_file):
     '''
     Read diffusive domain data from .ymal or .json file.
@@ -220,8 +224,8 @@ class MCwithDiffusive(AbstractRouting):
 
         for tw in diffusive_domain:
             headlink_mainstem, rfc_val, rpu_val = list(diffusive_domain.get(tw).values())
-            if 999999 in headlink_mainstem:
-                headlink_mainstem.remove(999999)
+            if UPSTREAM in headlink_mainstem:
+                headlink_mainstem.remove(UPSTREAM)
                 targets = headlink_mainstem.copy()
                 wbody_ids = waterbody_dataframe.index.tolist()
                 targets = targets + wbody_ids

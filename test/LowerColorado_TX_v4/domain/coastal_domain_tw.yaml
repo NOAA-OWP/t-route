@@ -1,8 +1,8 @@
 ##### Description #####
 # Format - 
 # Diffusive domain tailwater ID (int):
-#   headwater (int): Segment IDs identifying any headwaters of the diffusive domain. A value of '999999' indicates
-#                    to t-route that it should start at the tailwater ID and traverse upstream until a headwater or a waterbody
+#   headwater (int): Segment IDs identifying any headwaters of the diffusive domain. The value 'upstream' tells
+#                    t-route to start at the tailwater ID and traverse upstream until a headwater or a waterbody is
 #                    reached. Traversing upstream will stop at any additional IDs that are provided, essentially making them
 #                    headwaters of the diffusive domain.
 #   rfc: *outdated*
@@ -12,7 +12,7 @@
 #1 Lower Colorado River TX
 2421105:
   headwater:
-    - 999999
+    - upstream
     - 2427700
     - 2427743
     - 2427640
