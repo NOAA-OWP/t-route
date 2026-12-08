@@ -25,6 +25,7 @@ OUTLET = {"flowline": 0, "flowpath": 99}
 
 @pytest.fixture(params=sorted(OUTLET))
 def segments(request):
+    """The four-segment network above, in flowline or flowpath id convention."""
     return pd.DataFrame({
         "key": [10, 20, 30, 40],
         "downstream": [20, 30, OUTLET[request.param], 20],
@@ -34,6 +35,7 @@ def segments(request):
 
 
 def test_segments_are_split_with_their_id_on_the_last_node(segments):
+    """Node counts, lengths and parameters, and topology from top node to outlet."""
     nodes, cw = split_river_segments(segments, 300.0)
     assert cw.groupby("original_key").size().to_dict() == {10: 3, 20: 2, 30: 1, 40: 3}
     seg_of = cw["original_key"].to_numpy()
@@ -51,7 +53,28 @@ def test_segments_are_split_with_their_id_on_the_last_node(segments):
     assert ds[10] == ds[40] == path[3]  # both enter the first node of 20
 
 
+def test_new_ids_are_unique_and_row_order_does_not_matter(segments):
+    """New ids never reuse an existing id, and shuffling the input rows gives the same network."""
+
+    def labelled_topology(nodes, crosswalk):
+        # name each node by (segment, position from the top) so runs can be compared
+        position = crosswalk.groupby("original_key", sort=False).cumcount()
+        label = dict(zip(crosswalk["key"], zip(crosswalk["original_key"], position)))
+        return {label[k]: label.get(d, d) for k, d in zip(nodes["key"], nodes["downstream"])}
+
+    nodes, crosswalk = split_river_segments(segments, 300.0)
+    new_ids = set(crosswalk.loc[~crosswalk["is_furthest_downstream"], "key"])
+    assert nodes["key"].is_unique
+    assert not new_ids & (set(segments["key"]) | set(segments["downstream"]))
+
+    shuffled = segments.sample(frac=1.0, random_state=7).reset_index(drop=True)
+    assert not shuffled["key"].equals(segments["key"])
+    nodes_s, crosswalk_s = split_river_segments(shuffled, 300.0)
+    assert labelled_topology(nodes_s, crosswalk_s) == labelled_topology(nodes, crosswalk)
+
+
 def test_keep_whole_and_bad_lengths(segments):
+    """Segments in keep_whole stay whole; a missing, zero, negative or NaN length is rejected."""
     _, cw = split_river_segments(segments, 300.0, keep_whole={20})
     assert cw.groupby("original_key").size().to_dict() == {10: 3, 20: 1, 30: 1, 40: 3}
     for bad in (None, 0.0, -1.0, float("nan")):
@@ -60,6 +83,7 @@ def test_keep_whole_and_bad_lengths(segments):
 
 
 def test_lateral_inflow_is_split_evenly(segments):
+    """Each node gets its segment's lateral inflow divided by the node count."""
     _, cw = split_river_segments(segments, 300.0)
     qlat = pd.DataFrame({"t0": [3.0, 2.0, 1.0, 6.0]}, index=pd.Index([10, 20, 30, 40], name="feature_id"))
     out = redistribute_forcing_values(qlat, cw)
@@ -92,6 +116,7 @@ def test_restart_missing_a_routed_segment_is_an_error(segments):
 
 
 def test_outputs_report_only_included_ids(segments, tmp_path):
+    """The legacy output keeps only the ids it is given, each with its outlet node's flow."""
     output = pytest.importorskip("nwm_routing.output")
     nodes, cw = split_river_segments(segments, 300.0)
     ids = nodes["key"].to_numpy()
@@ -107,6 +132,7 @@ def test_outputs_report_only_included_ids(segments, tmp_path):
 
 
 def test_preprocessed_network_must_match_compute_nodes(segments, tmp_path):
+    """A preprocessed network built with the other compute_nodes setting is rejected."""
     _, cw = split_river_segments(segments, 300.0)
     path = tmp_path / "pre.npy"
     np.save(path, {"compute_node_crosswalk_df": cw})
@@ -125,6 +151,7 @@ DIFF_DS = {6: 1, 1: 2, 2: 3, 3: 4, 4: 0, 8: 7, 7: 5, 5: 3}
 
 @pytest.mark.parametrize("heads, expected", [([2], {2, 3, 4}), (["upstream", 2], {2, 3, 4, 5, 7})])
 def test_diffusive_domains_stay_whole(tmp_path, heads, expected):
+    """Domain segments aren't split, and the routing walk finds the same domain after splitting."""
     yaml = pytest.importorskip("yaml")
     from troute.nhd_network import reachable, reverse_network
 
@@ -174,6 +201,7 @@ def test_diffusive_domain_links_stops_on_a_loop():
 
 
 def test_999999_is_an_ordinary_headwater_id(tmp_path):
+    """999999 is a real flowline id in HFv4.0, not a marker."""
     yaml = pytest.importorskip("yaml")
     domain = tmp_path / "domain.yaml"
     domain.write_text(yaml.safe_dump({4: {"headwater": [999999], "rfc": [], "rpu": []}}))
@@ -190,6 +218,7 @@ AREAS = pd.DataFrame({"total_dasqkm": [30.0, 60.0, 65.0, 20.0], "incremental_are
 
 @pytest.mark.parametrize("incremental", [True, False])
 def test_node_areas_grow_along_the_segment(segments, incremental):
+    """Node areas interpolate from the inflow area to total_dasqkm, with or without incremental areas."""
     _, cw = split_river_segments(segments, 300.0)
     attrs = AREAS if incremental else AREAS.drop(columns="incremental_areasqkm")
     nodes = node_attributes(attrs, cw, segments)
@@ -201,6 +230,7 @@ def test_node_areas_grow_along_the_segment(segments, incremental):
 
 
 def test_node_area_fallbacks_and_clipping(segments):
+    """An unusable incremental area falls back to the network; one larger than the total is clipped."""
     _, cw = split_river_segments(segments, 300.0)
     attrs = AREAS.copy()
     attrs.loc[10, "incremental_areasqkm"] = np.nan  # unusable: from the network (headwater, 0)
@@ -255,6 +285,7 @@ NET_INC = {1: 10.0, 2: 10.0, 3: 3.0, 4: 5.0, 5: 3.0, 6: 3.0, 7: 1.0, 8: 5.0}
 @pytest.mark.parametrize("heads", [[3], ["upstream", 3]])
 @pytest.mark.parametrize("mode", ["flowpath", "flowline"])
 def test_whole_network(monkeypatch, tmp_path, mode, heads):
+    """A HYFeaturesNetwork built with compute nodes: ids, lake, gages, domain, restart, outputs, trees, qlat."""
     yaml = pytest.importorskip("yaml")
     import troute.HYFeaturesNetwork as hyf
     from troute.scaling_da.runtime import ScalingDA

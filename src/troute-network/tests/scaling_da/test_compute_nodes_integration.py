@@ -20,6 +20,7 @@ NODES = {"compute_nodes": True}
 
 @pytest.fixture(scope="module", params=["flowpath", "flowline"])
 def case(request, tmp_path_factory):
+    """Open-loop runs with nodes off and on, per mode."""
     pytest.importorskip("netCDF4")
     tmp = tmp_path_factory.mktemp(f"cn_{request.param}")
     write_forcing(FIXTURE, tmp / "runoff_forcing.nc")
@@ -52,6 +53,7 @@ def test_outputs_gages_and_lakes_use_segment_ids(case):
 
 
 def test_scaling_da_runs_on_nodes(case):
+    """Scaling DA runs with nodes on, trees reach into nodes, and only non-gage tree members change."""
     site_seg = {str(s): int(g) for g, s in case.off.network.gages.get("gages", {}).items()
                 if str(s).isdigit() and int(g) in case.off.flow.index}
     if not site_seg:
@@ -69,6 +71,7 @@ def test_scaling_da_runs_on_nodes(case):
 
 
 def test_restart_without_nodes(case):
+    """A run with nodes on starts from a restart written with nodes off."""
     q0 = case.off.q0[-1].assign(time=pd.Timestamp(T0))
     q0.to_pickle(case.tmp / "restart.pkl")
     warm = run_troute(case.tmp, case.mode, timeslices=case.tmp / "ts_empty",

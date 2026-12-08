@@ -63,7 +63,7 @@ class ComputeParameters(BaseModel):
     """
     return_courant: bool = False
     """
-    If True, Courant metrics are returnd with simulations. This only works for MC simulations
+    If True, Courant metrics are returned with simulations. This only works for MC simulations
     """
     compute_nodes: bool = False
     """

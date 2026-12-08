@@ -38,6 +38,9 @@ def find_layer_name(layers, pattern):
 # Hydrofabric columns kept per routed segment in segment_attributes
 AREA_COLUMN = 'total_dasqkm'
 VPU_COLUMN = 'vpuid'
+INCREMENTAL_AREA_COLUMN = 'incremental_areasqkm'
+# Where the incremental area comes from: flowlines, then flowpaths
+INCREMENTAL_AREA_SOURCES = ('incremental_areasqkm', 'areasqkm')
 
 def segment_attributes(flowpaths_df, flow_type):
     """
@@ -51,12 +54,11 @@ def segment_attributes(flowpaths_df, flow_type):
     key = flowpaths_df[flow_type]
     if 'line' not in flow_type:
         key = key.astype(str).str.replace(r'^.*-', '', regex=True)
-    # flowlines carry incremental_areasqkm, flowpaths areasqkm
-    incremental = next((c for c in ('incremental_areasqkm', 'areasqkm') if c in flowpaths_df.columns), None)
+    incremental = next((c for c in INCREMENTAL_AREA_SOURCES if c in flowpaths_df.columns), None)
     df = pd.DataFrame(flowpaths_df[cols + ([incremental] if incremental else [])])
-    df = df.set_axis(key.astype(float).astype('int64').values).rename(columns={incremental: 'incremental_areasqkm'})
-    if 'vpuid' in cols:
-        df['vpuid'] = df['vpuid'].astype('category')
+    df = df.set_axis(key.astype(float).astype('int64').values).rename(columns={incremental: INCREMENTAL_AREA_COLUMN})
+    if VPU_COLUMN in cols:
+        df[VPU_COLUMN] = df[VPU_COLUMN].astype('category')
     return df[~df.index.duplicated()]
 
 def read_geopkg(file_path, compute_parameters, waterbody_parameters, supernetwork_parameters, cpu_pool):
@@ -1526,24 +1528,37 @@ def node_attributes(segment_attrs: pd.DataFrame, crosswalk_df: pd.DataFrame, seg
     total_dasqkm of the segments in segments (key, downstream) flowing in, and is
     clipped to [0, A_out].
     """
-    if segment_attrs.empty or 'total_dasqkm' not in segment_attrs.columns:
+    if segment_attrs.empty or AREA_COLUMN not in segment_attrs.columns:
         return segment_attrs
-    a_out = segment_attrs['total_dasqkm'].astype(np.float64)
-    links = segments.drop_duplicates('key')
-    upstream = pd.Series(a_out.reindex(links['key'].to_numpy()).to_numpy(), index=links['downstream'].to_numpy())
-    a_in = upstream.groupby(level=0).sum().reindex(a_out.index, fill_value=0.0)
-    if 'incremental_areasqkm' in segment_attrs.columns:
-        a_inc = segment_attrs['incremental_areasqkm'].astype(np.float64)
-        a_in = a_in.where(~(np.isfinite(a_inc) & (a_inc >= 0)), a_out - a_inc)
-    a_in = a_in.clip(lower=0.0, upper=a_out)
 
-    original = crosswalk_df['original_key'].to_numpy()
-    group = crosswalk_df.groupby('original_key', sort=False)
-    k = group.cumcount().to_numpy() + 1
-    n = group['key'].transform('size').to_numpy()
-    top, bottom = a_in.reindex(original).to_numpy(), a_out.reindex(original).to_numpy()
-    nodes = segment_attrs.drop(columns='incremental_areasqkm', errors='ignore').reindex(original)
-    nodes['total_dasqkm'] = np.where(k == n, bottom, top + (bottom - top) * k / n)
+    # per segment: area at its outlet (A_out) and area entering its top (A_in)
+    area_at_outlet = segment_attrs[AREA_COLUMN].astype(np.float64)
+    unique_segments = segments.drop_duplicates('key')
+    area_by_downstream = pd.Series(
+        area_at_outlet.reindex(unique_segments['key'].to_numpy()).to_numpy(),
+        index=unique_segments['downstream'].to_numpy(),
+    )
+    area_entering_top = area_by_downstream.groupby(level=0).sum().reindex(area_at_outlet.index, fill_value=0.0)
+    if INCREMENTAL_AREA_COLUMN in segment_attrs.columns:
+        incremental_area = segment_attrs[INCREMENTAL_AREA_COLUMN].astype(np.float64)
+        usable = np.isfinite(incremental_area) & (incremental_area >= 0)
+        area_entering_top = area_entering_top.where(~usable, area_at_outlet - incremental_area)
+    area_entering_top = area_entering_top.clip(lower=0.0, upper=area_at_outlet)
+
+    # per node: its number k from the top (1..n) and its segment's n and areas
+    segment_of_node = crosswalk_df['original_key'].to_numpy()
+    nodes_by_segment = crosswalk_df.groupby('original_key', sort=False)
+    node_number = nodes_by_segment.cumcount().to_numpy() + 1
+    nodes_in_segment = nodes_by_segment['key'].transform('size').to_numpy()
+    area_draining_to_top = area_entering_top.reindex(segment_of_node).to_numpy()
+    area_draining_to_outlet = area_at_outlet.reindex(segment_of_node).to_numpy()
+
+    nodes = segment_attrs.drop(columns=INCREMENTAL_AREA_COLUMN, errors='ignore').reindex(segment_of_node)
+    nodes[AREA_COLUMN] = np.where(
+        node_number == nodes_in_segment,
+        area_draining_to_outlet,
+        area_draining_to_top + (area_draining_to_outlet - area_draining_to_top) * node_number / nodes_in_segment,
+    )
     nodes.index = crosswalk_df['key'].to_numpy()
     return nodes
 
