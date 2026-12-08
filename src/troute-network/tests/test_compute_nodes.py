@@ -68,18 +68,27 @@ def test_lateral_inflow_is_split_evenly(segments):
     assert out.loc[10, "t0"] == pytest.approx(1.0)
 
 
-def test_restart_without_nodes_fills_them(segments, caplog):
+def test_restart_without_nodes_fills_them(segments):
+    """Nodes missing from a restart take their segment's state; given states stay as they are."""
     _, cw = split_river_segments(segments, 300.0)
-    q0 = pd.DataFrame({"qu0": [1.0, 2.0, 3.0], "qd0": [1.0, 2.0, 3.0], "h0": 0.5},
-                      index=[10, 20, 30], dtype="float32")
-    with caplog.at_level("WARNING"):
-        out = fill_node_states(q0, cw)
-    seg = cw.set_index("key")["original_key"]
-    filled = out.loc[seg.index[seg.isin([10, 20, 30])], "qd0"]
-    np.testing.assert_array_equal(filled.to_numpy(), seg.loc[filled.index].map({10: 1.0, 20: 2.0, 30: 3.0}))
-    assert (out.loc[seg.index[seg == 40]] == 0).all().all() and "3 compute node(s)" in caplog.text
-    full = fill_node_states(out, cw)
-    assert full is out
+    restart = pd.DataFrame({"qu0": [1.0, 2.0, 3.0, 4.0], "qd0": [10.0, 20.0, 30.0, 40.0], "h0": 0.5},
+                           index=[10, 20, 30, 40], dtype="float32")
+    filled = fill_node_states(restart, cw, routed_ids=cw["key"])
+    segment_of_node = cw.set_index("key")["original_key"]
+    np.testing.assert_array_equal(filled.loc[segment_of_node.index, "qd0"].to_numpy(),
+                                  segment_of_node.to_numpy(dtype=np.float32))
+    pd.testing.assert_frame_equal(filled.loc[restart.index], restart)
+    assert fill_node_states(filled, cw, routed_ids=cw["key"]) is filled  # nothing missing
+
+
+def test_restart_missing_a_routed_segment_is_an_error(segments):
+    """A restart without a routed segment doesn't fit the network; unrouted ones are ignored."""
+    _, cw = split_river_segments(segments, 300.0)
+    restart = pd.DataFrame({"qu0": 1.0, "qd0": 1.0, "h0": 0.5}, index=[10, 20, 30], dtype="float32")
+    with pytest.raises(ValueError, match=r"1 routed segment\(s\), e.g. \[40\]"):
+        fill_node_states(restart, cw, routed_ids=cw["key"])
+    routed = cw.loc[cw["original_key"] != 40, "key"]  # e.g. 40 is a lake member
+    assert set(fill_node_states(restart, cw, routed_ids=routed).index) == set(routed)
 
 
 def test_outputs_report_only_included_ids(segments, tmp_path):
@@ -293,7 +302,8 @@ def test_whole_network(monkeypatch, tmp_path, mode, heads):
     # MC tributaries enter the domain from their outlet nodes, which keep the segment ids
     assert sorted(net.diffusive_network_data[4]["tributary_segments"]) == ([3] if heads == [3] else [2, 5])
     seg = cw.set_index("key")["original_key"]
-    np.testing.assert_array_equal(net.q0.loc[seg.index, "qd0"].to_numpy(), seg.to_numpy(dtype=np.float32))
+    routed = seg[seg.index.isin(list(net.connections))]  # lake members are collapsed, not routed
+    np.testing.assert_array_equal(net.q0.loc[routed.index, "qd0"].to_numpy(), routed.to_numpy(dtype=np.float32))
 
     rt = ScalingDA.build(net, {"streamflow_da": {"streamflow_nudging": True, "streamflow_scaling": True}},
                          observed={"01000002", "01000005"})

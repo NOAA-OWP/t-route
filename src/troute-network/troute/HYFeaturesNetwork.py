@@ -623,7 +623,7 @@ class HYFeaturesNetwork(AbstractNetwork):
     def initial_warmstate_preprocess(self, from_files, value_dict):
         super().initial_warmstate_preprocess(from_files, value_dict)
         if self.compute_parameters.get("compute_nodes", False):
-            self._q0 = fill_node_states(self._q0, self._compute_node_crosswalk_df)
+            self._q0 = fill_node_states(self._q0, self._compute_node_crosswalk_df, self.connections.keys())
 
     def crosswalk_nex_flowpath_poi(self, flowpaths, nexus, fp_outlet_fl_df):
         """
@@ -1547,22 +1547,26 @@ def node_attributes(segment_attrs: pd.DataFrame, crosswalk_df: pd.DataFrame, seg
     nodes.index = crosswalk_df['key'].to_numpy()
     return nodes
 
-def fill_node_states(q0: pd.DataFrame, crosswalk_df: pd.DataFrame) -> pd.DataFrame:
+def fill_node_states(q0: pd.DataFrame, crosswalk_df: pd.DataFrame, routed_ids) -> pd.DataFrame:
     """
-    Give compute nodes missing from a restart the state of their segment's id.
+    Give routed compute nodes missing from a restart the state of their segment's id.
 
     This lets a restart written without compute nodes start a run with them.
-    Nodes whose segment is missing too start at 0, with a warning.
+    A restart that lacks the segment itself doesn't fit the network, so this
+    raises, as routing without compute nodes does.
     """
-    missing = ~crosswalk_df['key'].isin(q0.index).to_numpy()
-    if not missing.any():
+    nodes = crosswalk_df[crosswalk_df['key'].isin(routed_ids) & ~crosswalk_df['key'].isin(q0.index)]
+    if nodes.empty:
         return q0
-    fill = q0[~q0.index.duplicated()].reindex(crosswalk_df['original_key'].to_numpy()[missing])
-    fill.index = pd.Index(crosswalk_df['key'].to_numpy()[missing], name=q0.index.name)
+    fill = q0[~q0.index.duplicated()].reindex(nodes['original_key'].to_numpy())
+    fill.index = pd.Index(nodes['key'].to_numpy(), name=q0.index.name)
     absent = fill.isna().all(axis=1).to_numpy()
     if absent.any():
-        LOG.warning("Restart has no state for %d compute node(s); they start at 0", int(absent.sum()))
-        fill.loc[absent] = 0.0
+        segments = sorted(set(nodes['original_key'].to_numpy()[absent].tolist()))
+        raise ValueError(
+            f"The channel restart has no state for {len(segments)} routed segment(s), e.g. {segments[:5]}; "
+            "it does not match this network"
+        )
     return pd.concat([q0, fill.astype(q0.dtypes.to_dict())])
 
 def redistribute_forcing_values(
