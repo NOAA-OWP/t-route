@@ -73,6 +73,13 @@ def test_new_ids_are_unique_and_row_order_does_not_matter(segments):
     assert labelled_topology(nodes_s, crosswalk_s) == labelled_topology(nodes, crosswalk)
 
 
+def test_new_ids_start_above_lake_ids(segments):
+    """New ids skip lake ids, so lakes keep their ids (and lake restarts their match) with nodes on."""
+    with_lake = segments.assign(waterbody=[np.nan, np.nan, np.nan, 1000.0])  # 40 drains a lake 1000
+    _, crosswalk = split_river_segments(with_lake, 300.0)
+    assert crosswalk.loc[~crosswalk["is_furthest_downstream"], "key"].min() == 1001
+
+
 def test_keep_whole_and_bad_lengths(segments):
     """Segments in keep_whole stay whole; a missing, zero, negative or NaN length is rejected."""
     _, cw = split_river_segments(segments, 300.0, keep_whole={20})

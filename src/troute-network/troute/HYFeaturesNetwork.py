@@ -1470,7 +1470,8 @@ def split_river_segments(
 
     Nodes copy their segment's parameters. The segment's id stays on its last
     (downstream) node, so flow, gages and restarts at that id are the segment's
-    outflow; the other nodes get new ids above all existing ids. Segments in
+    outflow; the other nodes get new ids above all segment and lake ids, so
+    lakes keep the ids they have without compute nodes. Segments in
     keep_whole are not split. Returns the nodes and a crosswalk (key,
     original_key, is_furthest_downstream).
     """
@@ -1497,6 +1498,10 @@ def split_river_segments(
     num_new_ids = int(np.count_nonzero(~is_last))
     if num_new_ids:
         first_id = max(keys.max(), param_df['downstream'].max()) + 1
+        if 'waterbody' in param_df.columns:
+            lake_ids = pd.to_numeric(param_df['waterbody'], errors='coerce').max()
+            if np.isfinite(lake_ids):
+                first_id = max(first_id, int(lake_ids) + 1)
         new_key[~is_last] = np.arange(first_id, first_id + num_new_ids)
 
     # each node flows to the next; a segment's last node flows to the first node
