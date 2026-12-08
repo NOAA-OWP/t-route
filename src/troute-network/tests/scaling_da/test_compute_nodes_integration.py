@@ -29,13 +29,24 @@ def case(request, tmp_path_factory):
     return SimpleNamespace(mode=request.param, tmp=tmp, off=off, on=on)
 
 
+def node_ids(run):
+    """Compute nodes of a run that are not hydrofabric segments."""
+    crosswalk = run.network._compute_node_crosswalk_df
+    return set(crosswalk.loc[crosswalk["key"] != crosswalk["original_key"], "key"].tolist())
+
+
 def test_outputs_gages_and_lakes_use_segment_ids(case):
+    """With nodes on, outputs, gages and lake outlets use hydrofabric ids only."""
     on = case.on
-    nodes = on.network.compute_node_ids
-    assert nodes.size and all(np.array_equal(np.sort(e), np.sort(nodes)) for e in on.excluded)
-    assert all(e is None for e in case.off.excluded)
+    nodes = node_ids(on)
+    assert len(nodes) > 0, "no segment was split"
+    output_ids = on.network.output_ids
+    assert all(ids == output_ids for ids in on.included), "every loop reports the same ids"
+    assert not nodes & output_ids, "outputs report no compute node"
+    assert all(ids is None for ids in case.off.included), "nodes off reports every id"
     assert on.network.gages == case.off.network.gages
-    assert not set(nodes) & (set(on.network.gages.get("gages", {})) | set((on.network.link_lake_crosswalk or {}).values()))
+    assert not nodes & set(on.network.gages.get("gages", {})), "gages are on segment ids"
+    assert not nodes & set((on.network.link_lake_crosswalk or {}).values()), "lake outlets are segment ids"
     flow = on.flow.to_numpy()
     assert np.isfinite(flow).all() and (flow >= 0).all()
 
@@ -51,7 +62,8 @@ def test_scaling_da_runs_on_nodes(case):
     sc = run_troute(case.tmp, case.mode, timeslices=case.tmp / "ts_obs", compute=NODES, scaling={})
     t = sc.runtime.trees
     members, gages = set(t.seg.tolist()), set(t.seg[t.roots].tolist())
-    assert members & set(sc.network.compute_node_ids) and np.isfinite(t.area).all()
+    assert len(members & node_ids(sc)) > 0, "trees reach into compute nodes"
+    assert np.isfinite(t.area).all()
     changed = set(sc.flow.index[(sc.flow.to_numpy() != nd.flow.to_numpy()).any(axis=1)])
     assert changed and changed <= members - gages
 

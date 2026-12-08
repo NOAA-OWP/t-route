@@ -505,12 +505,15 @@ class HYFeaturesNetwork(AbstractNetwork):
         return np.nan #pd.NA
 
     @property
-    def compute_node_ids(self):
-        """Ids of compute nodes that are not hydrofabric segments; outputs leave them out."""
+    def output_ids(self):
+        """
+        Ids that outputs report: hydrofabric segments and lakes. None when
+        compute_nodes is off, meaning every routed id is reported.
+        """
         cw = self._compute_node_crosswalk_df
         if cw is None or cw.empty:
-            return np.empty(0, dtype=np.int64)
-        return cw.loc[cw['key'] != cw['original_key'], 'key'].to_numpy(dtype=np.int64)
+            return None
+        return set(cw['original_key'].tolist()) | set(self.waterbody_dataframe.index.tolist())
 
     @property
     def segment_attributes(self):

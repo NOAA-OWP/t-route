@@ -82,7 +82,7 @@ def test_restart_without_nodes_fills_them(segments, caplog):
     assert full is out
 
 
-def test_outputs_leave_compute_nodes_out(segments, tmp_path):
+def test_outputs_report_only_included_ids(segments, tmp_path):
     output = pytest.importorskip("nwm_routing.output")
     nodes, cw = split_river_segments(segments, 300.0)
     ids = nodes["key"].to_numpy()
@@ -90,7 +90,7 @@ def test_outputs_leave_compute_nodes_out(segments, tmp_path):
     path = tmp_path / "fvd.pkl"
     output.nwm_output_generator(
         {"dt": 300, "nts": 1, "t0": None}, [(ids, fvd)], {}, {"test_output": str(path)}, {}, {}, {}, 1, False, 1,
-        pd.DataFrame(), pd.DataFrame(), pd.DataFrame(), exclude_ids=ids[~cw["is_furthest_downstream"].to_numpy()],
+        pd.DataFrame(), pd.DataFrame(), pd.DataFrame(), include_ids={10, 20, 30, 40},
     )
     out = pd.read_pickle(path)
     assert sorted(out.index) == [10, 20, 30, 40]
@@ -265,6 +265,7 @@ def test_whole_network(monkeypatch, tmp_path, mode, heads):
     assert cw.groupby("original_key").size().to_dict() == {1: 3, 2: 3, 3: 1, 4: 1, 5: 3, 6: 3, 7: 3, 8: 3}
     assert net.gages == {"gages": {2: "01000002", 5: "01000005"}}
     assert net.link_lake_crosswalk == {900: 7}
+    assert net.output_ids == set(NET_DS) | {900}  # hydrofabric segments and the lake
     # the walk from headwater 3 leaves 3 to MC as the upstream boundary; the upstream walk keeps it
     assert sorted(net.diffusive_network_data[4]["mainstem_segs"]) == ([4] if heads == [3] else [3, 4])
     # MC tributaries enter the domain from their outlet nodes, which keep the segment ids

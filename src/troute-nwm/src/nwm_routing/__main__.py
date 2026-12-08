@@ -150,14 +150,16 @@ def main_v04(argv):
     output_start_time = time.time()
     netcdf_output = output_parameters.get('netcdf_output', {})
     output_writer = None
-    # compute nodes that are not hydrofabric segments are left out of outputs
-    node_ids = getattr(network, 'compute_node_ids', np.empty(0, dtype=np.int64))
+    # ids to report; None reports every routed id (compute nodes off)
+    output_ids = getattr(network, 'output_ids', None)
     if netcdf_output and netcdf_output.get('output_path', None):
         network_ids = np.array(list(network.connections.keys()))
+        if output_ids is not None:
+            network_ids = network_ids[np.isin(network_ids, list(output_ids))]
         output_writer = OutputWriter(
             cfg = config_dict,
             output_cfg = netcdf_output,
-            all_network_ids = network_ids[~np.isin(network_ids, node_ids)],
+            all_network_ids = network_ids,
             total_sim_seconds = run_parameters['dt'] * run_parameters['nts'],
             start_time = network.t0,
             dt = run_parameters['dt'],
@@ -362,7 +364,7 @@ def main_v04(argv):
             network.nexus_dict,
             poi_crosswalk, 
             logFileName,
-            exclude_ids = node_ids if node_ids.size else None,
+            include_ids = output_ids,
         )
         
         # Write single NetCDF file output method:

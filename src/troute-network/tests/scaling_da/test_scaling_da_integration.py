@@ -124,7 +124,7 @@ class Run:
     network: object
     runtime: Optional[object]
     loops: int = 0
-    excluded: List = field(default_factory=list)  # exclude_ids passed to the output step
+    included: List = field(default_factory=list)  # include_ids passed to the output step, per loop
 
 
 def run_troute(tmp: Path, mode: str, *, timeslices: Optional[Path], scaling: Optional[dict] = None,
@@ -175,7 +175,7 @@ def run_troute(tmp: Path, mode: str, *, timeslices: Optional[Path], scaling: Opt
     loops: List[pd.DataFrame] = []
     depths: List[pd.DataFrame] = []
     q0s: List[pd.DataFrame] = []
-    excluded: List = []
+    included: List = []
     seen = {}
 
     def collect(run, run_results, *args, **kwargs):
@@ -183,7 +183,7 @@ def run_troute(tmp: Path, mode: str, *, timeslices: Optional[Path], scaling: Opt
         fvd = np.vstack([res[1] for res in run_results])
         loops.append(pd.DataFrame(fvd[:, 0::3].copy(), index=ids).sort_index())
         depths.append(pd.DataFrame(fvd[:, 2::3].copy(), index=ids).sort_index())
-        excluded.append(kwargs.get("exclude_ids"))
+        included.append(kwargs.get("include_ids"))
 
     orig_new_q0 = AbstractNetwork.new_q0
     orig_build = ScalingDA.build.__func__
@@ -209,7 +209,7 @@ def run_troute(tmp: Path, mode: str, *, timeslices: Optional[Path], scaling: Opt
     depth = pd.concat(depths, axis=1)
     depth.columns = range(depth.shape[1])
     return Run(flow=flow, depth=depth, q0=q0s, network=seen["network"], runtime=seen.get("runtime"),
-               loops=len(loops), excluded=excluded)
+               loops=len(loops), included=included)
 
 
 @dataclass
