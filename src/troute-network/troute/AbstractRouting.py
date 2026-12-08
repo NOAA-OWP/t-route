@@ -15,6 +15,40 @@ LOG = logging.getLogger('')
 # upstream of the tailwater, up to the other listed headwaters and any lake.
 UPSTREAM = 'upstream'
 
+def diffusive_domain_links(tailwater, headwaters, connections, stop_ids=(), rconn=None):
+    '''
+    Segments of one diffusive domain, walked on a network.
+
+    Arguments
+    ---------
+    tailwater (int): Domain tailwater segment
+    headwaters (list): The domain's headwater entries from the domain file
+    connections (dict, int: [int]): Downstream segments of each segment
+    stop_ids (iterable): Segments an upstream walk includes but does not pass (lakes)
+    rconn (dict, int: [int]): Upstream segments of each segment; built from
+                              connections when not given
+
+    Returns
+    -------
+    links (list of int): With 'upstream' among the headwaters, the tailwater and
+                         every segment upstream of it, up to the other listed
+                         headwaters and stop_ids. Otherwise the mainstem from the
+                         first headwater down to the tailwater, or None if the
+                         headwater does not drain to it.
+    '''
+    if UPSTREAM in headwaters:
+        targets = [h for h in headwaters if h != UPSTREAM] + list(stop_ids)
+        if rconn is None:
+            rconn = reverse_network(connections)
+        return list(reachable(rconn, sources=[tailwater], targets=targets).get(tailwater))
+    links = [headwaters[0]]
+    while links[-1] != tailwater:
+        downstream = connections.get(links[-1]) or []
+        if not downstream or downstream[0] in links:
+            return None
+        links.append(downstream[0])
+    return links
+
 def read_diffusive_domain(domain_file):
     '''
     Read diffusive domain data from .ymal or .json file.
@@ -225,11 +259,9 @@ class MCwithDiffusive(AbstractRouting):
         for tw in diffusive_domain:
             headlink_mainstem, rfc_val, rpu_val = list(diffusive_domain.get(tw).values())
             if UPSTREAM in headlink_mainstem:
-                headlink_mainstem.remove(UPSTREAM)
-                targets = headlink_mainstem.copy()
                 wbody_ids = waterbody_dataframe.index.tolist()
-                targets = targets + wbody_ids
-                links = list(reachable(rconn_diff0, sources=[tw], targets=targets).get(tw))
+                targets = [h for h in headlink_mainstem if h != UPSTREAM] + wbody_ids
+                links = diffusive_domain_links(tw, headlink_mainstem, connections, wbody_ids, rconn_diff0)
                 outlet_ids = [connections.get(id) for id in wbody_ids]
                 outlet_ids = list(chain.from_iterable(outlet_ids))
                 wbody_and_outlet_ids = wbody_ids + outlet_ids
@@ -365,18 +397,10 @@ class MCwithDiffusive(AbstractRouting):
     def diffusive_domain_by_both_ends_streamid(self, connections, headlink_mainstem, twlink_mainstem, rfc_val, rpu_val):
         # This function build diffusive_domain using given headwater segment IDs at upper and tailwater at lower ends of mainstem.
 
-        uslink_mainstem = headlink_mainstem
-        dslink_mainstem = 1 # initial value
-        mainstem_list =[headlink_mainstem]
-        while dslink_mainstem != twlink_mainstem:
-            try:
-                dslink_mainstem = connections[uslink_mainstem][0]
-                mainstem_list.append(dslink_mainstem)
-                uslink_mainstem = dslink_mainstem   
-            except KeyError:
-                # Handle the KeyError, e.g., break the loop or log an error
-                LOG.debug(f"KeyError: 'connections' does not have a key '{uslink_mainstem}'")
-                return None 
+        mainstem_list = diffusive_domain_links(twlink_mainstem, [headlink_mainstem], connections)
+        if mainstem_list is None:
+            LOG.debug(f"Diffusive domain {twlink_mainstem}: headwater {headlink_mainstem} does not drain to it")
+            return None
 
         diffusive_domain = {'links':mainstem_list, 'rfc': rfc_val, 'rpu': rpu_val, 'upstream_boundary_link_mainstem':[headlink_mainstem]}
    

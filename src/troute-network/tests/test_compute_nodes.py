@@ -142,6 +142,28 @@ def test_diffusive_domains_stay_whole(tmp_path, heads, expected):
     assert set(rconn[3]) == {2, 5}  # tributaries enter from their outlet nodes
 
 
+@pytest.mark.parametrize("headwaters, expected", [
+    ([2], [2, 3, 4]),                    # mainstem from a headwater to the tailwater
+    ([8], [8, 7, 5, 3, 4]),              # a mainstem walk does not stop at lakes
+    (["upstream", 2], {2, 3, 4, 5, 7}),  # upstream walk, stopping at 2 and at lake member 7
+    ([99], None),                        # headwater not in the network
+])
+def test_diffusive_domain_links(headwaters, expected):
+    """The walk shared by the routing scheme and compute nodes."""
+    from troute.AbstractRouting import diffusive_domain_links
+
+    connections = {k: [d] for k, d in DIFF_DS.items()}
+    links = diffusive_domain_links(4, headwaters, connections, stop_ids=[7])
+    assert (set(links) if isinstance(expected, set) else links) == expected
+
+
+def test_diffusive_domain_links_stops_on_a_loop():
+    """A mainstem walk that loops never reaches the tailwater and returns None."""
+    from troute.AbstractRouting import diffusive_domain_links
+
+    assert diffusive_domain_links(4, [1], {1: [2], 2: [1], 3: [4]}) is None
+
+
 def test_999999_is_an_ordinary_headwater_id(tmp_path):
     yaml = pytest.importorskip("yaml")
     domain = tmp_path / "domain.yaml"
