@@ -34,12 +34,16 @@ def find_layer_name(layers, pattern):
             return layer
     return None
 
+# Hydrofabric columns kept per routed segment in segment_attributes
+AREA_COLUMN = 'total_dasqkm'
+VPU_COLUMN = 'vpuid'
+
 def segment_attributes(flowpaths_df, flow_type):
     """
     Total drainage area and VPU of each routed segment, indexed like the routing
     key. Used by area-scaled streamflow DA; the routing dataframe drops these columns.
     """
-    cols = [c for c in ('total_dasqkm', 'vpuid') if c in flowpaths_df.columns]
+    cols = [c for c in (AREA_COLUMN, VPU_COLUMN) if c in flowpaths_df.columns]
     if flowpaths_df.empty or flow_type not in flowpaths_df.columns:
         return pd.DataFrame(columns=cols)
     key = flowpaths_df[flow_type]

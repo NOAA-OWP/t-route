@@ -211,6 +211,31 @@ def test_unknown_holdout_id_raises(tmp_path):
         ScalingDA.build(fake_network(), da_config(holdout_sites_file=str(f)), observed={"01000010"})
 
 
+@pytest.mark.parametrize("text, expected", [
+    ("gage_id,theta\n01000010,1.0\n", {"01000010": 1.0}),  # header kept as text ids
+    ("# per-gage theta\n01000010, 0.5  # comment\n01000030,0.8\n", {"01000010": 0.5, "01000030": 0.8}),
+])
+def test_theta_csv_reads_with_or_without_header(tmp_path, text, expected):
+    """Gage ids keep leading zeros; the header row and comments are skipped."""
+    f = tmp_path / "theta.csv"
+    f.write_text(text)
+    assert read_theta_csv(f) == expected
+
+
+@pytest.mark.parametrize("text, message", [
+    ("", "no rows"),
+    ("gage_id,theta\n", "no rows"),
+    ("01000010,-1\n", "finite number > 0"),
+    ("01000030,1\n01000010,abc\n", "finite number > 0"),
+    ("01000010,1\n01000010,2\n", "duplicate"),
+])
+def test_bad_theta_csv_is_rejected(tmp_path, text, message):
+    f = tmp_path / "theta.csv"
+    f.write_text(text)
+    with pytest.raises(ValueError, match=message):
+        read_theta_csv(f)
+
+
 def test_theta_csv_wins_over_vpu_and_default(tmp_path):
     f = tmp_path / "theta.csv"
     f.write_text("gage_id,theta\n01000010,1.0\n")

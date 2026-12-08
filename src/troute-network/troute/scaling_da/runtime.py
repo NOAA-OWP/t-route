@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-import math
+import os
 import time
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
@@ -11,6 +11,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, 
 import numpy as np
 import pandas as pd
 
+from troute.HYFeaturesNetwork import AREA_COLUMN, VPU_COLUMN
 from troute.scaling_da.spread import MIN_FLOW_CMS, corrections, finite_corrections, make_plan
 from troute.scaling_da.trees import build_trees
 
@@ -23,8 +24,12 @@ DEPTH_RATIO_CAP = 2.0  # the flow ratio used for depth is clipped to [1/2, 2]
 # correction is rewritten and floored at 0; other values stay as routed.
 BLOCK_STEPS = 24
 
-# Positions in a routing result tuple, and values per timestep in flowveldepth.
-_IDS, _FVD, _DA, _NUDGE = 0, 1, 3, 8
+# Positions in a routing result tuple
+_IDS = 0
+_FVD = 1
+_DA = 3
+_NUDGE = 8
+# Values per timestep in flowveldepth (flow, velocity, depth)
 _QVD = 3
 
 
@@ -35,28 +40,25 @@ def read_site_list(path: Path) -> List[str]:
 
 
 def read_theta_csv(path: Path) -> Dict[str, float]:
-    """Gage id to theta from a two-column CSV with an optional header row."""
-    theta: Dict[str, float] = {}
-    for n, line in enumerate(Path(path).read_text().splitlines(), start=1):
-        cells = [c.strip() for c in line.split("#", 1)[0].split(",")]
-        if cells == [""]:
-            continue
-        if len(cells) < 2 or not cells[0]:
-            raise ValueError(f"{path}:{n}: expected 'gage_id,theta', got {line!r}")
-        try:
-            value = float(cells[1])
-        except ValueError:
-            if not theta:
-                continue  # header
-            raise ValueError(f"{path}:{n}: theta must be a number, got {cells[1]!r}") from None
-        if cells[0] in theta:
-            raise ValueError(f"{path}:{n}: duplicate gage id {cells[0]!r}")
-        if not (math.isfinite(value) and value > 0):
-            raise ValueError(f"{path}:{n}: theta must be finite and > 0, got {cells[1]!r}")
-        theta[cells[0]] = value
-    if not theta:
+    """Gage id to theta from a two-column CSV (gage_id, theta) with an optional header row."""
+    try:
+        table = pd.read_csv(path, comment="#", header=None, names=["gage_id", "theta"], usecols=[0, 1],
+                            dtype=str, skipinitialspace=True)
+    except pd.errors.EmptyDataError:
+        table = pd.DataFrame(columns=["gage_id", "theta"])
+    gage_id = table["gage_id"].str.strip()
+    theta = pd.to_numeric(table["theta"], errors="coerce")
+    if len(table) and np.isnan(theta.iloc[0]):
+        gage_id, theta = gage_id.iloc[1:], theta.iloc[1:]
+    if gage_id.empty:
         raise ValueError(f"{path}: no rows")
-    return theta
+    bad = gage_id.isna() | ~(np.isfinite(theta) & (theta > 0))
+    if bad.any():
+        raise ValueError(f"{path}: theta must be a finite number > 0 for every gage; check {gage_id[bad].tolist()[:5]}")
+    duplicated = gage_id[gage_id.duplicated()]
+    if not duplicated.empty:
+        raise ValueError(f"{path}: duplicate gage ids {sorted(set(duplicated))[:5]}")
+    return dict(zip(gage_id, theta.astype(float)))
 
 
 def _observed_in_file(path: Path, qc_threshold: float) -> Set[str]:
@@ -65,11 +67,12 @@ def _observed_in_file(path: Path, qc_threshold: float) -> Set[str]:
     obs, quality = _read_timeslice_file(path)
     if obs is None or len(obs) == 0:
         return set()
-    o = obs.to_numpy(dtype=np.float64)
-    q = quality.reindex(index=obs.index, columns=obs.columns).to_numpy(dtype=np.float64)
+    flow = obs.to_numpy(dtype=np.float64)
+    quality_flag = quality.reindex(index=obs.index, columns=obs.columns).to_numpy(dtype=np.float64)
     # same screening as nhd_io.get_obs_from_timeslices
-    ok = np.isfinite(o) & (o > 0) & np.isfinite(q) & (q >= 0) & (q <= 1) & (q >= qc_threshold)
-    return {str(s).strip() for s, row in zip(obs.index, ok) if row.any()}
+    usable = (np.isfinite(flow) & (flow > 0) & np.isfinite(quality_flag)
+              & (quality_flag >= 0) & (quality_flag <= 1) & (quality_flag >= qc_threshold))
+    return {str(site).strip() for site, row in zip(obs.index, usable) if row.any()}
 
 
 def observed_sites(da_config: Mapping[str, Any], da_sets: Sequence[Mapping[str, Any]], cpu_pool: int) -> Set[str]:
@@ -79,10 +82,12 @@ def observed_sites(da_config: Mapping[str, Any], da_sets: Sequence[Mapping[str, 
     files = [Path(folder) / n for n in sorted(names)] if folder else []
     qc = da_config.get("qc_threshold")
     qc = 1.0 if qc is None else float(qc)
-    if cpu_pool > 1 and len(files) > 1:
+    # never more workers than files or available cores
+    n_jobs = min(cpu_pool, len(files), os.cpu_count() or 1)
+    if n_jobs > 1:
         from joblib import Parallel, delayed
 
-        parts = Parallel(n_jobs=cpu_pool)(delayed(_observed_in_file)(f, qc) for f in files)
+        parts = Parallel(n_jobs=n_jobs)(delayed(_observed_in_file)(f, qc) for f in files)
     else:
         parts = [_observed_in_file(f, qc) for f in files]
     observed = set().union(*parts)
@@ -148,8 +153,8 @@ class ScalingDA:
         theta_opts = {"default": 0.77, "by_vpu": None, "per_tree_csv": None}
         theta_opts.update(opts["theta"] or {})
         attrs = getattr(network, "segment_attributes", None)
-        if attrs is None or "total_dasqkm" not in attrs.columns:
-            raise ValueError("area-scaled streamflow DA needs total_dasqkm on the routed hydrofabric layer")
+        if attrs is None or AREA_COLUMN not in attrs.columns:
+            raise ValueError(f"area-scaled streamflow DA needs {AREA_COLUMN} on the routed hydrofabric layer")
 
         crosswalk = {int(seg): str(site) for seg, site in ((network.gages or {}).get("gages") or {}).items()}
         held_out: Set[str] = set()
@@ -186,7 +191,7 @@ class ScalingDA:
         stops = {seg for seg, site in crosswalk.items() if site in observed and site not in held_out}
         stops |= lakes | diffusive
 
-        vpu = attrs["vpuid"].dropna().astype(str) if "vpuid" in attrs.columns else pd.Series(dtype=str)
+        vpu = attrs[VPU_COLUMN].dropna().astype(str) if VPU_COLUMN in attrs.columns else pd.Series(dtype=str)
         vpu_theta: Dict[str, float] = {}
         for key, value in (theta_opts["by_vpu"] or {}).items():
             vpu_theta[str(key)] = float(value)
@@ -199,7 +204,7 @@ class ScalingDA:
 
         df = network.dataframe
         length_km = pd.Series(np.asarray(df["dx"].values, dtype=np.float64) / 1000.0, index=df.index)
-        area_km2 = attrs["total_dasqkm"].astype(np.float64)
+        area_km2 = attrs[AREA_COLUMN].astype(np.float64)
         trees, no_area = build_trees(
             rconn, sources, area_km2[~area_km2.index.duplicated()], length_km[~length_km.index.duplicated()],
             stops, theta, float(opts["max_reach_km"]),
