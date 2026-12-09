@@ -310,7 +310,7 @@ def main_v04(argv):
         if output_parameters:
             if output_parameters['lite_restart'] is not None:
                 nhd_io.write_lite_restart(
-                    network.q0, 
+                    getattr(network, 'restart_q0', network.q0),
                     network._waterbody_df, 
                     t0 + timedelta(seconds = dt * nts), 
                     output_parameters['lite_restart']

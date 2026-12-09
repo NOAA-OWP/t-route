@@ -99,8 +99,8 @@ def test_lateral_inflow_is_split_evenly(segments):
     assert out.loc[10, "t0"] == pytest.approx(1.0)
 
 
-def test_restart_without_nodes_fills_them(segments):
-    """Nodes missing from a restart take their segment's state; given states stay as they are."""
+def test_restart_fills_nodes_from_their_segment(segments):
+    """Every inner node takes its segment's state; segment states stay as they are."""
     _, cw = split_river_segments(segments, 300.0)
     restart = pd.DataFrame({"qu0": [1.0, 2.0, 3.0, 4.0], "qd0": [10.0, 20.0, 30.0, 40.0], "h0": 0.5},
                            index=[10, 20, 30, 40], dtype="float32")
@@ -109,7 +109,17 @@ def test_restart_without_nodes_fills_them(segments):
     np.testing.assert_array_equal(filled.loc[segment_of_node.index, "qd0"].to_numpy(),
                                   segment_of_node.to_numpy(dtype=np.float32))
     pd.testing.assert_frame_equal(filled.loc[restart.index], restart)
-    assert fill_node_states(filled, cw, routed_ids=cw["key"]) is filled  # nothing missing
+
+
+def test_restart_rows_under_node_ids_are_replaced(segments):
+    """A restart row whose id is one of this run's node ids (another domain's feature) is not used."""
+    _, cw = split_river_segments(segments, 300.0)
+    node_id = int(cw.loc[cw["original_key"] == 10, "key"].iloc[0])
+    restart = pd.DataFrame({"qu0": 1.0, "qd0": [10.0, 20.0, 30.0, 40.0, 999.0], "h0": 0.5},
+                           index=[10, 20, 30, 40, node_id], dtype="float32")
+    filled = fill_node_states(restart, cw, routed_ids=cw["key"])
+    assert filled.index.is_unique
+    assert filled.loc[node_id, "qd0"] == 10.0
 
 
 def test_restart_missing_a_routed_segment_is_an_error(segments):
@@ -289,15 +299,12 @@ NET_AREA = {1: 10.0, 2: 20.0, 3: 35.0, 4: 40.0, 5: 12.0, 6: 8.0, 7: 9.0, 8: 5.0}
 NET_INC = {1: 10.0, 2: 10.0, 3: 3.0, 4: 5.0, 5: 3.0, 6: 3.0, 7: 1.0, 8: 5.0}
 
 
-@pytest.mark.parametrize("heads", [[3], ["upstream", 3]])
-@pytest.mark.parametrize("mode", ["flowpath", "flowline"])
-def test_whole_network(monkeypatch, tmp_path, mode, heads):
-    """A HYFeaturesNetwork built with compute nodes: ids, lake, gages, domain, restart, outputs, trees, qlat."""
+def build_whole_network(monkeypatch, tmp_path, mode, heads=(3,), restart=None, row_order=None, length=300.0):
+    """HYFeaturesNetwork with compute nodes on the network above; restart is a lite restart file or None."""
     yaml = pytest.importorskip("yaml")
     import troute.HYFeaturesNetwork as hyf
-    from troute.scaling_da.runtime import ScalingDA
 
-    keys = sorted(NET_DS)
+    keys = list(row_order) if row_order is not None else sorted(NET_DS)
     flowpaths = pd.DataFrame({
         "key": keys, "downstream": [NET_DS[k] for k in keys], "dx": [NET_DX[k] for k in keys], "n": 0.05,
         "ncc": 0.1, "s0": 0.001, "bw": 10.0, "tw": 15.0, "twcc": 40.0, "musk": 3600.0, "musx": 0.2, "cs": 2.0,
@@ -315,21 +322,37 @@ def test_whole_network(monkeypatch, tmp_path, mode, heads):
               outlets, attrs)
     monkeypatch.setattr(hyf, "read_geo_file", lambda *a, **k: tables)
     domain = tmp_path / "domain.yaml"
-    domain.write_text(yaml.safe_dump({4: {"headwater": heads, "rfc": [], "rpu": []}}))
-    restart = tmp_path / "restart.pkl"
-    pd.DataFrame({"qu0": 1.0, "qd0": [float(k) for k in keys], "h0": 0.5, "time": pd.Timestamp("2019-10-28")},
-                 index=keys).to_pickle(restart)
+    domain.write_text(yaml.safe_dump({4: {"headwater": list(heads), "rfc": [], "rpu": []}}))
+    restart_parameters = ({"lite_channel_restart_file": restart} if restart is not None
+                          else {"start_datetime": pd.Timestamp("2019-10-28").to_pydatetime()})
     no_res = {"reservoir_persistence_da": {"reservoir_persistence_usgs": False, "reservoir_persistence_usace": False},
               "reservoir_rfc_da": {"reservoir_rfc_forecasts": False}}
-    net = hyf.HYFeaturesNetwork(
+    return hyf.HYFeaturesNetwork(
         supernetwork_parameters={"geo_file_path": "unused.gpkg", "columns": {"key": f"{mode}_id"}},
         waterbody_parameters={"break_network_at_waterbodies": True},
         data_assimilation_parameters={"streamflow_da": {"streamflow_nudging": True}, "reservoir_da": no_res},
-        restart_parameters={"lite_channel_restart_file": restart},
-        compute_parameters={"compute_nodes": True, "compute_node_target_length": 300.0},
+        restart_parameters=restart_parameters,
+        compute_parameters={"compute_nodes": True, "compute_node_target_length": length},
         forcing_parameters={}, hybrid_parameters={"run_hybrid_routing": True, "diffusive_domain": domain},
         preprocessing_parameters={}, output_parameters={},
     )
+
+
+def write_restart(path, q0):
+    """Write q0 as a lite channel restart (pickle) at the test start time."""
+    q0.assign(time=pd.Timestamp("2019-10-28")).to_pickle(path)
+    return path
+
+
+@pytest.mark.parametrize("heads", [[3], ["upstream", 3]])
+@pytest.mark.parametrize("mode", ["flowpath", "flowline"])
+def test_whole_network(monkeypatch, tmp_path, mode, heads):
+    """A HYFeaturesNetwork built with compute nodes: ids, lake, gages, domain, restart, outputs, trees, qlat."""
+    from troute.scaling_da.runtime import ScalingDA
+
+    keys = sorted(NET_DS)
+    restart = pd.DataFrame({"qu0": 1.0, "qd0": [float(k) for k in keys], "h0": 0.5}, index=keys)
+    net = build_whole_network(monkeypatch, tmp_path, mode, heads, write_restart(tmp_path / "restart.pkl", restart))
     cw = net._compute_node_crosswalk_df
     assert cw.groupby("original_key").size().to_dict() == {1: 3, 2: 3, 3: 1, 4: 1, 5: 3, 6: 3, 7: 3, 8: 3}
     assert net.gages == {"gages": {2: "01000002", 5: "01000005"}}
@@ -350,3 +373,26 @@ def test_whole_network(monkeypatch, tmp_path, mode, heads):
 
     net.build_qlateral_array({"qlat_const": 3.0, "nts": 12, "qts_subdivisions": 12})
     assert net.qlateral.iloc[:, 0].groupby(seg.reindex(net.qlateral.index).to_numpy()).sum().loc[5] == 3.0
+
+
+@pytest.mark.parametrize("mode", ["flowpath", "flowline"])
+def test_restart_round_trip_ignores_row_order_and_node_length(monkeypatch, tmp_path, mode):
+    """A restart holds hydrofabric ids only, so a run with other row order and node length reads it right."""
+    first = build_whole_network(monkeypatch, tmp_path, mode)
+    first_nodes = first._compute_node_crosswalk_df.set_index("key")["original_key"]
+    # give every routed node a state that names its segment and position
+    states = first.q0.copy()
+    states["qd0"] = [float(first_nodes.get(k, k)) for k in states.index]
+    first._q0 = states
+    restart = first.restart_q0
+    assert set(restart.index) <= first.output_ids
+    assert not set(restart.index) & set(first_nodes.index[first_nodes.index != first_nodes.to_numpy()])
+
+    shuffled = [5, 8, 3, 1, 7, 4, 2, 6]
+    second = build_whole_network(monkeypatch, tmp_path, mode, row_order=shuffled, length=450.0,
+                                 restart=write_restart(tmp_path / "restart.pkl", restart))
+    second_nodes = second._compute_node_crosswalk_df.set_index("key")["original_key"]
+    assert not second_nodes.sort_index().equals(first_nodes.sort_index())  # different node ids
+    routed = second_nodes[second_nodes.index.isin(list(second.connections))]
+    np.testing.assert_array_equal(second.q0.loc[routed.index, "qd0"].to_numpy(),
+                                  routed.to_numpy(dtype=np.float32))

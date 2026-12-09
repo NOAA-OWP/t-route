@@ -518,6 +518,19 @@ class HYFeaturesNetwork(AbstractNetwork):
         return set(cw['original_key'].tolist()) | set(self.waterbody_dataframe.index.tolist())
 
     @property
+    def restart_q0(self):
+        """
+        Channel states to write to a restart, keyed by hydrofabric ids only.
+
+        With compute nodes, each segment's id carries its outlet node's state
+        and the other nodes are left out, so a restart never depends on node
+        ids, which are numbered by position. A run reading it fills its nodes
+        from their segment (fill_node_states).
+        """
+        output_ids = self.output_ids
+        return self.q0 if output_ids is None else self.q0[self.q0.index.isin(output_ids)]
+
+    @property
     def segment_attributes(self):
         """total_dasqkm and vpuid per routed segment or compute node (for area-scaled streamflow DA)."""
         return self._segment_attributes
@@ -1569,25 +1582,30 @@ def node_attributes(segment_attrs: pd.DataFrame, crosswalk_df: pd.DataFrame, seg
 
 def fill_node_states(q0: pd.DataFrame, crosswalk_df: pd.DataFrame, routed_ids) -> pd.DataFrame:
     """
-    Give routed compute nodes missing from a restart the state of their segment's id.
+    Channel states for routed compute nodes, from a restart keyed by hydrofabric ids.
 
-    This lets a restart written without compute nodes start a run with them.
-    A restart that lacks the segment itself doesn't fit the network, so this
-    raises, as routing without compute nodes does.
+    Restarts hold hydrofabric segments only (see restart_q0). A segment's other
+    nodes take its state, replacing any row the restart has under those ids:
+    they are this run's positional node ids, and in a restart from another
+    domain the same numbers can belong to other features. A restart that lacks
+    a routed segment doesn't fit the network, so this raises, as routing
+    without compute nodes does.
     """
-    nodes = crosswalk_df[crosswalk_df['key'].isin(routed_ids) & ~crosswalk_df['key'].isin(q0.index)]
-    if nodes.empty:
-        return q0
-    fill = q0[~q0.index.duplicated()].reindex(nodes['original_key'].to_numpy())
-    fill.index = pd.Index(nodes['key'].to_numpy(), name=q0.index.name)
-    absent = fill.isna().all(axis=1).to_numpy()
-    if absent.any():
-        segments = sorted(set(nodes['original_key'].to_numpy()[absent].tolist()))
+    routed = crosswalk_df[crosswalk_df['key'].isin(routed_ids)]
+    segment_states = q0[~q0.index.duplicated()]
+    missing = sorted(set(routed['original_key'].tolist()) - set(segment_states.index.tolist()))
+    if missing:
         raise ValueError(
-            f"The channel restart has no state for {len(segments)} routed segment(s), e.g. {segments[:5]}; "
+            f"The channel restart has no state for {len(missing)} routed segment(s), e.g. {missing[:5]}; "
             "it does not match this network"
         )
-    return pd.concat([q0, fill.astype(q0.dtypes.to_dict())])
+    inner_nodes = routed[routed['key'] != routed['original_key']]
+    if inner_nodes.empty:
+        return q0
+    fill = segment_states.reindex(inner_nodes['original_key'].to_numpy())
+    fill.index = pd.Index(inner_nodes['key'].to_numpy(), name=q0.index.name)
+    kept = q0[~q0.index.isin(inner_nodes['key'])]
+    return pd.concat([kept, fill.astype(q0.dtypes.to_dict())])
 
 def redistribute_forcing_values(
     qlats_df: pd.DataFrame, 
