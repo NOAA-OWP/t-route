@@ -122,7 +122,7 @@ def read_geopkg(file_path, compute_parameters, waterbody_parameters, supernetwor
             flowpaths_df['incremental_areasqkm'] / 
             flowpaths_df.groupby('flowpath_toid')['incremental_areasqkm'].transform('sum')
             )
-        flowline_area_ratio = flowpaths_df[['flowline_id','flowpath_toid','area_ratio', 'routeable']].drop_duplicates()
+        flowline_area_ratio = flowpaths_df[['flowline_id','flowpath_id','flowpath_toid','area_ratio', 'routeable']].drop_duplicates()
         # flowline_area_ratio['flowpath_toid'] = flowline_area_ratio['flowpath_toid'].str.replace(r'^.*-', '', regex=True).astype(float).astype(int)
         flowline_area_ratio['flowline_id'] = flowline_area_ratio['flowline_id'].astype(int)
         
@@ -335,7 +335,7 @@ class HYFeaturesNetwork(AbstractNetwork):
     """
     __slots__ = ["_upstream_terminal", "_nexus_latlon", "_duplicate_ids_df", "_ds", "_flowline_area_ratio",
                  "_upstream_flowpath_dict", "_downstream_flowpath_dict", "_compute_node_crosswalk_df",
-                 "_tnx_upstream_connections", "_rfc_gage_crosswalk"]
+                 "_tnx_upstream_connections", "_rfc_gage_crosswalk", "_eloss", "_et_depth"]
 
     def __init__(self, 
                  supernetwork_parameters, 
@@ -369,6 +369,8 @@ class HYFeaturesNetwork(AbstractNetwork):
 
         #TODO: Is this the best way to do this? And the best place to do this? -shorvath, Apr 3, 2026
         self._flowline_area_ratio = pd.DataFrame()
+        self._eloss = None
+        self._et_depth = None
         
         if self.verbose:
             print("creating supernetwork connections set")
@@ -459,6 +461,11 @@ class HYFeaturesNetwork(AbstractNetwork):
         """
         return self._waterbody_connections
     
+    @property
+    def eloss(self):
+        """Channel evaporation loss (m3/s), shaped like qlateral, or None when off."""
+        return self._eloss
+
     @property
     def rfc_gage_crosswalk(self):
         """RFC gages on stream segments (not on lakes): DataFrame indexed by link with column
@@ -1120,6 +1127,70 @@ class HYFeaturesNetwork(AbstractNetwork):
                 )
         
         self._qlateral = qlats_df
+        self._eloss = self.build_channel_loss(run)
+
+    def build_channel_loss(self, run):
+        """
+        Channel evaporation loss (m3/s) per segment and forcing interval, or None when
+        et_input_folder is not set.
+
+        The loss is the ET rate x peadj x top width x length. The ET rate comes from
+        ACTUAL_ET, the depth (m) per CFE output step in the file of catchment cat-N,
+        averaged over each forcing interval (see et_rate_per_interval). Catchment cat-N
+        feeds flowpath N, or in flowline mode every routed flowline of flowpath fp-N.
+        Compute nodes take the ET rate of their parent segment and their own width and
+        length. Times and segments without ET, and NaN, get no loss.
+        """
+        et_folder = self.forcing_parameters.get("et_input_folder")
+        if not et_folder:
+            return None
+        if self._et_depth is None:
+            pattern = self.forcing_parameters.get("et_file_pattern_filter", "cat-*")
+            self._et_depth = read_cfe_et(et_folder, pattern)
+        et_depth, et_step = self._et_depth
+
+        qlats = self._qlateral
+        interval = run["dt"] * run["qts_subdivisions"]
+        times = forcing_column_times(qlats.columns)
+        et_rate = et_rate_per_interval(et_depth, et_step, times, interval)
+
+        # Original segment of each row (differs from the row id only with compute nodes)
+        crosswalk = self._compute_node_crosswalk_df
+        if crosswalk is not None and not crosswalk.empty:
+            parent = crosswalk.set_index("key")["original_key"].reindex(qlats.index)
+        else:
+            parent = pd.Series(qlats.index, index=qlats.index)
+
+        # Catchment number of each row
+        if self._flowline_area_ratio is not None and not self._flowline_area_ratio.empty:
+            if "flowpath_id" not in self._flowline_area_ratio.columns:
+                raise ValueError(
+                    "Channel loss in flowline mode needs flowpath_id in the preprocessed "
+                    "network data. Re-run preprocessing."
+                )
+            flowline_catchment = pd.Series(
+                pd.to_numeric(
+                    self._flowline_area_ratio["flowpath_id"].str.replace("fp-", "", regex=False),
+                    errors="coerce",
+                ).values,
+                index=self._flowline_area_ratio["flowline_id"].values,
+            )
+            catchment = parent.map(flowline_catchment)
+        else:
+            catchment = parent
+
+        matched = et_depth.columns.isin(catchment.values)
+        LOG.info(
+            f"Channel loss: {matched.sum()} of {len(matched)} ET catchments match network segments."
+        )
+
+        # ET rate per row and interval, then the volume rate over each segment's water surface
+        rate = et_rate.reindex(columns=catchment.values).to_numpy(dtype="float64").T
+        params = self.dataframe.reindex(qlats.index)
+        area = (params["tw"] * params["dx"]).to_numpy(dtype="float64")
+        peadj = self.forcing_parameters.get("peadj", 1.0)
+        eloss = np.nan_to_num(rate * (area * peadj)[:, None], nan=0.0)
+        return pd.DataFrame(eloss.astype("float32"), index=qlats.index, columns=qlats.columns)
 
     ######################################################################
     #FIXME Temporary solution to hydrofabric issues.
@@ -1257,6 +1328,86 @@ def read_file(file_name):
         df.index.name = None
 
     return df
+
+def read_cfe_et(folder, pattern):
+    """
+    Read ACTUAL_ET from ngen CFE output files, one cat-<id>.csv per catchment.
+
+    ngen stamps each row with the start of its output step, and ACTUAL_ET is the ET
+    depth (m) over that step. All files must share one evenly spaced output step.
+
+    Returns
+    -------
+    (depth, step): DataFrame of ET depth, float32, indexed by time, one column per
+    catchment number; and the output step in seconds
+    """
+    et = {}
+    steps = set()
+    for path in sorted(Path(folder).glob(pattern)):
+        if path.suffix != ".csv":
+            continue
+        df = pd.read_csv(path, usecols=["Time", "ACTUAL_ET"], dtype={"ACTUAL_ET": "float32"})
+        times = pd.DatetimeIndex(pd.to_datetime(df["Time"]))
+        spacing = np.unique(np.diff(times.values).astype("timedelta64[s]").astype(int))
+        if len(spacing) != 1 or spacing[0] <= 0:
+            raise ValueError(
+                f"Cannot find a single timestep in the Time column of {path}; "
+                "ET files need two or more evenly spaced rows."
+            )
+        steps.add(int(spacing[0]))
+        catchment = int(path.stem.split("-", 1)[1])
+        et[catchment] = pd.Series(df["ACTUAL_ET"].to_numpy(), index=times)
+    if not et:
+        raise FileNotFoundError(f"No ET files matching '{pattern}' in {folder}")
+    if len(steps) > 1:
+        raise ValueError(f"ET files in {folder} have different timesteps: {sorted(steps)} s")
+    step = steps.pop()
+    if step > 3600:
+        LOG.warning(
+            f"ET files have a {step} s timestep. CFE updates hourly, and with a longer ngen "
+            "output step each row holds only the last hour's ACTUAL_ET, so the channel "
+            "loss will be too small."
+        )
+    return pd.DataFrame(et).sort_index(), step
+
+def et_rate_per_interval(depth, step, times, interval):
+    """
+    Mean ET rate (m/s) in each forcing interval [t, t + interval) for t in times.
+
+    The ET step and the forcing interval must divide one another. With a shorter ET
+    step, the ET depths inside each interval are summed; with a longer one, each
+    interval takes the rate of the ET row that covers it. Missing ET counts as no loss.
+    """
+    if interval % step == 0:
+        n = int(interval // step)
+        offsets = [pd.Timedelta(seconds=step * i) for i in range(n)]
+        total = sum(depth.reindex(times + o).fillna(0.0).to_numpy(dtype="float64") for o in offsets)
+        found = sum(depth.index.isin(times + o).sum() for o in offsets)
+        rate = total / interval
+    elif step % interval == 0:
+        covering = depth.reindex(
+            times, method="ffill", tolerance=pd.Timedelta(seconds=step - interval)
+        )
+        found = covering.notna().any(axis=1).sum()
+        rate = covering.fillna(0.0).to_numpy(dtype="float64") / step
+    else:
+        raise ValueError(
+            f"The ET timestep ({step} s) and the forcing interval (dt x qts_subdivisions = "
+            f"{interval} s) must divide one another."
+        )
+    if not found:
+        raise ValueError(
+            f"No ET time matches the lateral inflow times ({times[0]} to {times[-1]})."
+        )
+    return pd.DataFrame(rate, index=times, columns=depth.columns)
+
+def forcing_column_times(columns):
+    """Times of lateral inflow columns, labelled like 202304010000 or as date strings."""
+    labels = pd.Index(columns).astype(str)
+    try:
+        return pd.to_datetime(labels, format="%Y%m%d%H%M")
+    except ValueError:
+        return pd.to_datetime(labels, errors="coerce")
 
 def tailwaters(N):
     '''
