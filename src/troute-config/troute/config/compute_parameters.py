@@ -471,6 +471,25 @@ class ForcingParameters(BaseModel):
     File containing coastal model output.
     NOTE: Only used if running diffusive routing.
     """
+    et_input_folder: Optional[DirectoryPath] = None
+    """
+    Folder of ngen CFE output files (one cat-<id>.csv per catchment). When set, channel
+    evaporation loss is removed from each channel segment: ET rate (ACTUAL_ET, m per CFE
+    output step) x peadj x top width x length. The CFE output step and the forcing
+    interval must divide one another.
+    """
+    et_file_pattern_filter: Literal["cat-*"] = "cat-*"
+    """
+    Globbing file pattern for the ET files in et_input_folder.
+    """
+    peadj: float = 1.0
+    """
+    Scale factor applied to the ET channel loss.
+    """
+    ssout: float = 0.0
+    """
+    Constant channel loss (m3/s) removed from every Muskingum-Cunge segment.
+    """
 
 
 ComputeParameters.update_forward_refs()
