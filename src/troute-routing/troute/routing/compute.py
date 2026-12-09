@@ -67,6 +67,21 @@ def _build_reach_type_list(reach_list, wbodies_segs):
     return list(zip(reach_list, reach_type_list_array))
 
 
+def _channel_loss_kwargs(eloss, ssout, qlat_sub):
+    """
+    Keyword arguments that pass the channel loss to compute_network_structured, with
+    eloss aligned to qlat_sub. Empty when the loss is off, so the call is unchanged.
+    """
+    kwargs = {}
+    if eloss is not None:
+        kwargs["channel_loss"] = eloss.reindex(
+            index=qlat_sub.index, columns=qlat_sub.columns, fill_value=0.0
+        ).values.astype("float32")
+    if ssout:
+        kwargs["ssout"] = ssout
+    return kwargs
+
+
 def _prep_da_dataframes(
     usgs_df,
     lastobs_df,
@@ -563,6 +578,8 @@ def compute_nhd_routing_v02(
     subnetwork_list,
     flowveldepth_interorder = {},
     from_files = True,
+    eloss = None,
+    ssout = 0.0,
 ):
 
     da_decay_coefficient = da_parameter_dict.get("da_decay_coefficient", 0)
@@ -896,6 +913,7 @@ def compute_nhd_routing_v02(
                             assume_short_ts,
                             return_courant,
                             from_files = from_files,
+                            **_channel_loss_kwargs(eloss, ssout, qlat_sub),
                         )
                     )
                 results_subn[order] = parallel(jobs)
@@ -1199,6 +1217,7 @@ def compute_nhd_routing_v02(
                             assume_short_ts,
                             return_courant,
                             from_files=from_files,
+                            **_channel_loss_kwargs(eloss, ssout, qlat_sub),
                         )
                     )
 
@@ -1409,6 +1428,7 @@ def compute_nhd_routing_v02(
                         assume_short_ts,
                         return_courant,
                         from_files=from_files,
+                        **_channel_loss_kwargs(eloss, ssout, qlat_sub),
                     )
                 )
 
@@ -1593,6 +1613,7 @@ def compute_nhd_routing_v02(
                     assume_short_ts,
                     return_courant,
                     from_files=from_files,
+                    **_channel_loss_kwargs(eloss, ssout, qlat_sub),
                 )
             )
 
