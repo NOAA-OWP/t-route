@@ -134,7 +134,8 @@ def nwm_output_generator(
     link_lake_crosswalk = None,
     nexus_dict = None,
     poi_crosswalk = None,
-    logFileName='NONE' 
+    logFileName='NONE',
+    include_ids = None,
 ):
   
     dt = run.get("dt")
@@ -250,6 +251,9 @@ def nwm_output_generator(
         # replace waterbody lake_ids with outlet link ids
         if (link_lake_crosswalk):
             flowveldepth = _reindex_lake_to_link_id(flowveldepth, link_lake_crosswalk)
+
+        if include_ids is not None:
+            flowveldepth = flowveldepth[flowveldepth.index.isin(include_ids)]
             
         # todo: create a unit test by saving FVD array to disk and then checking that
         # it matches FVD array from parent branch or other configurations. 
@@ -271,6 +275,8 @@ def nwm_output_generator(
             if link_lake_crosswalk:
                 # (re) set the flowveldepth index
                 courant.set_index(fvdidxs, inplace = True)
+            if include_ids is not None:
+                courant = courant[courant.index.isin(include_ids)]
             
         LOG.debug("Constructing the FVD DataFrame took %s seconds." % (time.time() - start))
     

@@ -1,4 +1,5 @@
 from .AbstractNetwork import AbstractNetwork
+from .AbstractRouting import diffusive_domain_links, read_diffusive_domain
 import pandas as pd
 import numpy as np
 import geopandas as gpd
@@ -33,6 +34,32 @@ def find_layer_name(layers, pattern):
         if re.fullmatch(pattern, layer, re.IGNORECASE):
             return layer
     return None
+
+# Hydrofabric columns kept per routed segment in segment_attributes
+AREA_COLUMN = 'total_dasqkm'
+VPU_COLUMN = 'vpuid'
+INCREMENTAL_AREA_COLUMN = 'incremental_areasqkm'
+# Where the incremental area comes from: flowlines, then flowpaths
+INCREMENTAL_AREA_SOURCES = ('incremental_areasqkm', 'areasqkm')
+
+def segment_attributes(flowpaths_df, flow_type):
+    """
+    Total drainage area, VPU and incremental (local) drainage area of each routed
+    segment, indexed like the routing key. Used by area-scaled streamflow DA; the
+    routing dataframe drops these columns.
+    """
+    cols = [c for c in (AREA_COLUMN, VPU_COLUMN) if c in flowpaths_df.columns]
+    if flowpaths_df.empty or flow_type not in flowpaths_df.columns:
+        return pd.DataFrame(columns=cols)
+    key = flowpaths_df[flow_type]
+    if 'line' not in flow_type:
+        key = key.astype(str).str.replace(r'^.*-', '', regex=True)
+    incremental = next((c for c in INCREMENTAL_AREA_SOURCES if c in flowpaths_df.columns), None)
+    df = pd.DataFrame(flowpaths_df[cols + ([incremental] if incremental else [])])
+    df = df.set_axis(key.astype(float).astype('int64').values).rename(columns={incremental: INCREMENTAL_AREA_COLUMN})
+    if VPU_COLUMN in cols:
+        df[VPU_COLUMN] = df[VPU_COLUMN].astype('category')
+    return df[~df.index.duplicated()]
 
 def read_geopkg(file_path, compute_parameters, waterbody_parameters, supernetwork_parameters, cpu_pool):
     # Retrieve available layers from the GeoPackage
@@ -195,6 +222,8 @@ def read_geopkg(file_path, compute_parameters, waterbody_parameters, supernetwor
     else:
         fp_outlet_fl_df = pd.DataFrame()
 
+    segment_attrs = segment_attributes(flowpaths_df, flow_type)
+
     cols = supernetwork_parameters.get('columns', None)
     if cols:
         fp_col_idx = list(set(cols.values()).intersection(set(flowpaths_df.columns)))
@@ -221,7 +250,7 @@ def read_geopkg(file_path, compute_parameters, waterbody_parameters, supernetwor
         flowpaths['key'] = flowpaths['key'].astype(float).astype(int)
         flowpaths['downstream'] = flowpaths['downstream'].astype(float).astype(int)
     
-    return flowpaths, lakes, hydrolocations, nexus, flowline_area_ratio, tnx_upstream_connections, fp_outlet_fl_df
+    return flowpaths, lakes, hydrolocations, nexus, flowline_area_ratio, tnx_upstream_connections, fp_outlet_fl_df, segment_attrs
 
 def numeric_id(flowpath):
     if isinstance(flowpath['key'], str):
@@ -335,7 +364,7 @@ class HYFeaturesNetwork(AbstractNetwork):
     """
     __slots__ = ["_upstream_terminal", "_nexus_latlon", "_duplicate_ids_df", "_ds", "_flowline_area_ratio",
                  "_upstream_flowpath_dict", "_downstream_flowpath_dict", "_compute_node_crosswalk_df",
-                 "_tnx_upstream_connections", "_rfc_gage_crosswalk"]
+                 "_tnx_upstream_connections", "_rfc_gage_crosswalk", "_segment_attributes"]
 
     def __init__(self, 
                  supernetwork_parameters, 
@@ -369,6 +398,7 @@ class HYFeaturesNetwork(AbstractNetwork):
 
         #TODO: Is this the best way to do this? And the best place to do this? -shorvath, Apr 3, 2026
         self._flowline_area_ratio = pd.DataFrame()
+        self._segment_attributes = pd.DataFrame()
         
         if self.verbose:
             print("creating supernetwork connections set")
@@ -387,7 +417,7 @@ class HYFeaturesNetwork(AbstractNetwork):
             if not from_files_copy:
                 from_files=True
             if from_files:
-                flowpaths, lakes, hydrolocations, nexus, flowline_area_ratio, tnx_upstream_connections, fp_outlet_fl_df = read_geo_file(
+                flowpaths, lakes, hydrolocations, nexus, flowline_area_ratio, tnx_upstream_connections, fp_outlet_fl_df, self._segment_attributes = read_geo_file(
                     self.supernetwork_parameters,
                     self.waterbody_parameters,
                     self.compute_parameters,
@@ -475,6 +505,35 @@ class HYFeaturesNetwork(AbstractNetwork):
     @property
     def waterbody_null(self):
         return np.nan #pd.NA
+
+    @property
+    def output_ids(self):
+        """
+        Ids that outputs report: hydrofabric segments and lakes. None when
+        compute_nodes is off, meaning every routed id is reported.
+        """
+        cw = self._compute_node_crosswalk_df
+        if cw is None or cw.empty:
+            return None
+        return set(cw['original_key'].tolist()) | set(self.waterbody_dataframe.index.tolist())
+
+    @property
+    def restart_q0(self):
+        """
+        Channel states to write to a restart, keyed by hydrofabric ids only.
+
+        With compute nodes, each segment's id carries its outlet node's state
+        and the other nodes are left out, so a restart never depends on node
+        ids, which are numbered by position. A run reading it fills its nodes
+        from their segment (fill_node_states).
+        """
+        output_ids = self.output_ids
+        return self.q0 if output_ids is None else self.q0[self.q0.index.isin(output_ids)]
+
+    @property
+    def segment_attributes(self):
+        """total_dasqkm and vpuid per routed segment or compute node (for area-scaled streamflow DA)."""
+        return self._segment_attributes
     
     
     def preprocess_network(self, flowpaths, nexus):
@@ -483,13 +542,18 @@ class HYFeaturesNetwork(AbstractNetwork):
         # Split the network into "compute" nodes
         self._compute_node_crosswalk_df = pd.DataFrame()
         if self.compute_parameters.get("compute_nodes", False):
+            segments = self.dataframe[['key', 'downstream']]
             (
                 self._dataframe, 
                 self._compute_node_crosswalk_df
                 )= split_river_segments(
                     self.dataframe, 
-                    self.compute_parameters.get("compute_node_target_length", 270.0)
+                    self.compute_parameters.get("compute_node_target_length", 300.0),
+                    keep_whole=self.diffusive_domain_segments(),
                     )
+            self._segment_attributes = node_attributes(
+                self._segment_attributes, self._compute_node_crosswalk_df, segments
+                )
         
         # make the flowpath linkage, ignore the terminal nexus
         self._upstream_flowpath_dict = dict(zip(self.dataframe.downstream, self.dataframe.key))
@@ -548,6 +612,33 @@ class HYFeaturesNetwork(AbstractNetwork):
         # Location information will be used to advertise tailwater locations of diffusive domains 
         # to the model engine/coastal models
         self._nexus_latlon = nexus
+
+    def diffusive_domain_segments(self):
+        """
+        Segments of the diffusive domains, found before compute nodes are made.
+
+        Uses the routing scheme's own walk (diffusive_domain_links) on the network
+        before splitting, where lake member segments stand in for the lakes that
+        the routing scheme stops at.
+        """
+        hybrid = self.hybrid_parameters or {}
+        if not (hybrid.get('run_hybrid_routing', False) and hybrid.get('diffusive_domain')):
+            return set()
+        df = self.dataframe
+        connections = {key: [downstream] for key, downstream in zip(df['key'], df['downstream'])}
+        rconn = reverse_network(connections)
+        lake_members = df.loc[df['waterbody'].notna(), 'key'].tolist() if 'waterbody' in df.columns else []
+        segments = set()
+        for tailwater, entry in read_diffusive_domain(Path(hybrid['diffusive_domain'])).items():
+            headwaters = list(entry.values())[0]
+            links = diffusive_domain_links(int(tailwater), headwaters, connections, lake_members, rconn)
+            segments.update(links or [])
+        return segments
+
+    def initial_warmstate_preprocess(self, from_files, value_dict):
+        super().initial_warmstate_preprocess(from_files, value_dict)
+        if self.compute_parameters.get("compute_nodes", False):
+            self._q0 = fill_node_states(self._q0, self._compute_node_crosswalk_df, self.connections.keys())
 
     def crosswalk_nex_flowpath_poi(self, flowpaths, nexus, fp_outlet_fl_df):
         """
@@ -1200,6 +1291,7 @@ class HYFeaturesNetwork(AbstractNetwork):
             "downstream_flowpath_dict": self._downstream_flowpath_dict, 
             "compute_node_crosswalk_df": self._compute_node_crosswalk_df,
             "tnx_upstream_connections": self._tnx_upstream_connections,
+            "segment_attributes": self._segment_attributes,
         }
         np.save(
             Path(destination_folder).joinpath(output_filename),
@@ -1240,6 +1332,15 @@ class HYFeaturesNetwork(AbstractNetwork):
             self._downstream_flowpath_dict = inputs.get("downstream_flowpath_dict",None)
             self._compute_node_crosswalk_df = inputs.get("compute_node_crosswalk_df",None)
             self._tnx_upstream_connections = inputs.get("tnx_upstream_connections",None)
+            self._segment_attributes = inputs.get("segment_attributes", pd.DataFrame())
+
+            cw = self._compute_node_crosswalk_df
+            built = cw is not None and not cw.empty
+            if built != bool(self.compute_parameters.get("compute_nodes", False)):
+                raise ValueError(
+                    f"{preprocess_filepath} was built with compute_nodes {'on' if built else 'off'}; "
+                    "rebuild it or change compute_nodes"
+                )
 
 
 def read_file(file_name):
@@ -1374,68 +1475,144 @@ def replace_waterbodies_connections(connections, waterbodies):
 
 def split_river_segments(
     param_df: pd.DataFrame, 
-    min_length: float = 270.0
+    min_length: float = 300.0,
+    keep_whole=(),
     ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    
-    if min_length < 270.0:
-        raise ValueError(f"min_length must be >= 270.0")
-    
-    dx_vals = param_df['dx'].values
-    repeats = np.maximum((dx_vals // min_length).astype(np.int32), 1)
-    max_existing_id = max(param_df['key'].max(), param_df['downstream'].max())
-    
-    # Expand the dataframe
-    df_expanded = {col: np.repeat(param_df[col].values, repeats) for col in param_df.columns}
-    n_total_rows = repeats.sum()
-    
-    # Apply the newly sliced dx values
+    """
+    Split each segment into n = max(1, floor(dx / min_length)) compute nodes of equal length.
+
+    Nodes copy their segment's parameters. The segment's id stays on its last
+    (downstream) node, so flow, gages and restarts at that id are the segment's
+    outflow; the other nodes get new ids above all segment and lake ids, so
+    lakes keep the ids they have without compute nodes. Segments in
+    keep_whole are not split. Returns the nodes and a crosswalk (key,
+    original_key, is_furthest_downstream).
+    """
+    if min_length is None or not (np.isfinite(min_length) and min_length > 0):
+        raise ValueError(f"compute_node_target_length must be a finite number > 0, got {min_length!r}")
+
+    keys = param_df['key'].to_numpy()
+    dx_vals = param_df['dx'].to_numpy()
+    with np.errstate(invalid='ignore'):
+        pieces = np.floor(dx_vals / min_length)
+    repeats = np.where(np.isfinite(pieces) & (pieces > 1), pieces, 1).astype(np.int64)
+    if len(keep_whole):
+        repeats[np.isin(keys, list(keep_whole))] = 1
+
+    df_expanded = {col: np.repeat(param_df[col].to_numpy(), repeats) for col in param_df.columns}
     df_expanded['dx'] = np.repeat(dx_vals / repeats, repeats)
-    
-    seq = np.arange(n_total_rows)
-    group_starts = np.insert(np.cumsum(repeats)[:-1], 0, 0)
-    repeated_starts = np.repeat(group_starts, repeats)
-    
-    sub_seq = seq - repeated_starts + 1
-    total_segs = np.repeat(repeats, repeats)
-    
-    # Generate new IDs
-    mask_new_ids = sub_seq > 1
-    num_new_ids_needed = mask_new_ids.sum()
-    
-    original_key = df_expanded['key'].copy() 
+
+    # position of each node in its segment, 0 at the top
+    position = np.arange(repeats.sum()) - np.repeat(np.cumsum(repeats) - repeats, repeats)
+    is_last = position == np.repeat(repeats - 1, repeats)
+
+    original_key = np.repeat(keys, repeats)
     new_key = original_key.copy()
-    
-    if num_new_ids_needed > 0:
-        new_ids = np.arange(max_existing_id + 1, max_existing_id + 1 + num_new_ids_needed)
-        new_key[mask_new_ids] = new_ids
-        
-    df_expanded['key'] = new_key
-    
-    new_downstream = np.empty(n_total_rows, dtype=original_key.dtype)
+    num_new_ids = int(np.count_nonzero(~is_last))
+    if num_new_ids:
+        first_id = max(keys.max(), param_df['downstream'].max()) + 1
+        if 'waterbody' in param_df.columns:
+            lake_ids = pd.to_numeric(param_df['waterbody'], errors='coerce').max()
+            if np.isfinite(lake_ids):
+                first_id = max(first_id, int(lake_ids) + 1)
+        new_key[~is_last] = np.arange(first_id, first_id + num_new_ids)
+
+    # each node flows to the next; a segment's last node flows to the first node
+    # of its downstream segment
+    downstream = np.asarray(df_expanded['downstream'])
+    new_downstream = np.empty_like(downstream)
     new_downstream[:-1] = new_key[1:]
-    
-    # The last segment of each group keeps the original downstream connection
-    is_last = sub_seq == total_segs
-    new_downstream[is_last] = df_expanded['downstream'][is_last]
-    
+    first_node = pd.Series(new_key[position == 0], index=keys)
+    outflow = pd.Series(downstream[is_last])
+    new_downstream[is_last] = outflow.map(first_node[~first_node.index.duplicated()]).fillna(outflow).to_numpy()
+
+    df_expanded['key'] = new_key
     df_expanded['downstream'] = new_downstream
-    
-    new_param_df = pd.DataFrame(df_expanded)
-    
     crosswalk_df = pd.DataFrame({
         'key': new_key,
         'original_key': original_key,
         'is_furthest_downstream': is_last
     })
-    
-    return new_param_df, crosswalk_df
+    return pd.DataFrame(df_expanded), crosswalk_df
+
+def node_attributes(segment_attrs: pd.DataFrame, crosswalk_df: pd.DataFrame, segments: pd.DataFrame) -> pd.DataFrame:
+    """
+    segment_attributes per compute node, with drainage area growing linearly along each segment.
+
+    Like the lateral inflow, area is spread evenly along a segment: node k of n
+    gets A_in + (A_out - A_in) * k / n, where A_out is the segment's total_dasqkm
+    (kept exactly on its last node) and A_in the area entering its top. A_in is
+    A_out minus the incremental area where that is usable, else the summed
+    total_dasqkm of the segments in segments (key, downstream) flowing in, and is
+    clipped to [0, A_out].
+    """
+    if segment_attrs.empty or AREA_COLUMN not in segment_attrs.columns:
+        return segment_attrs
+
+    # per segment: area at its outlet (A_out) and area entering its top (A_in)
+    area_at_outlet = segment_attrs[AREA_COLUMN].astype(np.float64)
+    unique_segments = segments.drop_duplicates('key')
+    area_by_downstream = pd.Series(
+        area_at_outlet.reindex(unique_segments['key'].to_numpy()).to_numpy(),
+        index=unique_segments['downstream'].to_numpy(),
+    )
+    area_entering_top = area_by_downstream.groupby(level=0).sum().reindex(area_at_outlet.index, fill_value=0.0)
+    if INCREMENTAL_AREA_COLUMN in segment_attrs.columns:
+        incremental_area = segment_attrs[INCREMENTAL_AREA_COLUMN].astype(np.float64)
+        usable = np.isfinite(incremental_area) & (incremental_area >= 0)
+        area_entering_top = area_entering_top.where(~usable, area_at_outlet - incremental_area)
+    area_entering_top = area_entering_top.clip(lower=0.0, upper=area_at_outlet)
+
+    # per node: its number k from the top (1..n) and its segment's n and areas
+    segment_of_node = crosswalk_df['original_key'].to_numpy()
+    nodes_by_segment = crosswalk_df.groupby('original_key', sort=False)
+    node_number = nodes_by_segment.cumcount().to_numpy() + 1
+    nodes_in_segment = nodes_by_segment['key'].transform('size').to_numpy()
+    area_draining_to_top = area_entering_top.reindex(segment_of_node).to_numpy()
+    area_draining_to_outlet = area_at_outlet.reindex(segment_of_node).to_numpy()
+
+    nodes = segment_attrs.drop(columns=INCREMENTAL_AREA_COLUMN, errors='ignore').reindex(segment_of_node)
+    nodes[AREA_COLUMN] = np.where(
+        node_number == nodes_in_segment,
+        area_draining_to_outlet,
+        area_draining_to_top + (area_draining_to_outlet - area_draining_to_top) * node_number / nodes_in_segment,
+    )
+    nodes.index = crosswalk_df['key'].to_numpy()
+    return nodes
+
+def fill_node_states(q0: pd.DataFrame, crosswalk_df: pd.DataFrame, routed_ids) -> pd.DataFrame:
+    """
+    Channel states for routed compute nodes, from a restart keyed by hydrofabric ids.
+
+    Restarts hold hydrofabric segments only (see restart_q0). A segment's other
+    nodes take its state, replacing any row the restart has under those ids:
+    they are this run's positional node ids, and in a restart from another
+    domain the same numbers can belong to other features. A restart that lacks
+    a routed segment doesn't fit the network, so this raises, as routing
+    without compute nodes does.
+    """
+    routed = crosswalk_df[crosswalk_df['key'].isin(routed_ids)]
+    segment_states = q0[~q0.index.duplicated()]
+    missing = sorted(set(routed['original_key'].tolist()) - set(segment_states.index.tolist()))
+    if missing:
+        raise ValueError(
+            f"The channel restart has no state for {len(missing)} routed segment(s), e.g. {missing[:5]}; "
+            "it does not match this network"
+        )
+    inner_nodes = routed[routed['key'] != routed['original_key']]
+    if inner_nodes.empty:
+        return q0
+    fill = segment_states.reindex(inner_nodes['original_key'].to_numpy())
+    fill.index = pd.Index(inner_nodes['key'].to_numpy(), name=q0.index.name)
+    kept = q0[~q0.index.isin(inner_nodes['key'])]
+    return pd.concat([kept, fill.astype(q0.dtypes.to_dict())])
 
 def redistribute_forcing_values(
     qlats_df: pd.DataFrame, 
     crosswalk_df: pd.DataFrame
     ) -> pd.DataFrame:
     """
-    Redistributes forcing values evenly across new sub-segments.
+    Split each segment's lateral inflow evenly over its compute nodes.
     """
     # Filter crosswalk df to only those needed for joining with qlats_df
     crosswalk_df = crosswalk_df[crosswalk_df['original_key'].isin(qlats_df.index)]
@@ -1449,7 +1626,7 @@ def redistribute_forcing_values(
     # Reindex and finalize new qlats_df
     new_qlats_df = qlats_divided.reindex(crosswalk_df['original_key'].values)
     new_qlats_df.index = crosswalk_df['key'].values
-    new_qlats_df.index.name = 'flowline_id'
+    new_qlats_df.index.name = qlats_df.index.name
     
     return new_qlats_df
 

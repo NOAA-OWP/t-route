@@ -10,6 +10,7 @@ import concurrent.futures
 from troute.NHDNetwork import NHDNetwork
 from troute.HYFeaturesNetwork import HYFeaturesNetwork
 from troute.DataAssimilation import DataAssimilation
+from troute.scaling_da.runtime import ScalingDA
 
 import numpy as np
 import pandas as pd
@@ -139,6 +140,8 @@ def main_v04(argv):
         da_run=da_sets[0],
         )
 
+    # Area-scaled streamflow DA (streamflow_da.streamflow_scaling); None when off.
+    scaling_da = ScalingDA.build(network, data_assimilation_parameters, da_sets, cpu_pool=cpu_pool or 1)
     
     forcing_end_time = time.time()
     task_times['forcing_time'] += forcing_end_time - network_end_time
@@ -147,11 +150,16 @@ def main_v04(argv):
     output_start_time = time.time()
     netcdf_output = output_parameters.get('netcdf_output', {})
     output_writer = None
+    # ids to report; None reports every routed id (compute nodes off)
+    output_ids = getattr(network, 'output_ids', None)
     if netcdf_output and netcdf_output.get('output_path', None):
+        network_ids = np.array(list(network.connections.keys()))
+        if output_ids is not None:
+            network_ids = network_ids[np.isin(network_ids, list(output_ids))]
         output_writer = OutputWriter(
             cfg = config_dict,
             output_cfg = netcdf_output,
-            all_network_ids = np.array(list(network.connections.keys())),
+            all_network_ids = network_ids,
             total_sim_seconds = run_parameters['dt'] * run_parameters['nts'],
             start_time = network.t0,
             dt = run_parameters['dt'],
@@ -228,6 +236,10 @@ def main_v04(argv):
 
         
         route_start_time = time.time()
+
+        usgs_df, lastobs_df = data_assimilation.usgs_df, data_assimilation.lastobs_df
+        if scaling_da:
+            usgs_df, lastobs_df = scaling_da.nudging_inputs(usgs_df, lastobs_df)
         
         run_results = nwm_route(
             network.connections, 
@@ -246,8 +258,8 @@ def main_v04(argv):
             network.dataframe,
             network.q0,
             network._qlateral,
-            data_assimilation.usgs_df,
-            data_assimilation.lastobs_df,
+            usgs_df,
+            lastobs_df,
             data_assimilation.reservoir_usgs_df,
             data_assimilation.reservoir_usgs_param_df,
             data_assimilation.reservoir_usace_df,
@@ -289,11 +301,16 @@ def main_v04(argv):
         # update reservoir parameters and lastobs_df
         data_assimilation.update_after_compute(run_results, dt*nts)
 
+        # Area-scaled streamflow DA: spread the gage corrections upstream in this loop's
+        # published flows. On the final loop the correction also enters the state.
+        if scaling_da and scaling_da.apply(run_results, dt=dt, final=run_set_iterator == len(run_sets) - 1):
+            network.new_q0(run_results)
+
         # TODO move the conditional call to write_lite_restart to nwm_output_generator.
         if output_parameters:
             if output_parameters['lite_restart'] is not None:
                 nhd_io.write_lite_restart(
-                    network.q0, 
+                    getattr(network, 'restart_q0', network.q0),
                     network._waterbody_df, 
                     t0 + timedelta(seconds = dt * nts), 
                     output_parameters['lite_restart']
@@ -346,7 +363,8 @@ def main_v04(argv):
             network.link_lake_crosswalk,
             network.nexus_dict,
             poi_crosswalk, 
-            logFileName            
+            logFileName,
+            include_ids = output_ids,
         )
         
         # Write single NetCDF file output method:
