@@ -616,8 +616,7 @@ class PersistenceDA(AbstractDA):
                 link_lake_df = (
                     gage_lake_df.
                     join(gage_link_df, how = 'inner').
-                    reset_index().set_index('link').
-                    drop(['index'], axis = 1)
+                    reset_index(drop = True).set_index('link')
                 )
                 
                 # resample `usgs_df` to 15 minute intervals
@@ -641,7 +640,7 @@ class PersistenceDA(AbstractDA):
                 if network.link_lake_crosswalk:
                     self._usgs_df = _reindex_link_to_lake_id(self.usgs_df, network.link_lake_crosswalk)
         
-        elif reservoir_da_parameters.get('reservoir_persistence_usgs', False):
+        elif (reservoir_da_parameters.get('reservoir_persistence_da') or {}).get('reservoir_persistence_usgs', False):
             (
                 self._reservoir_usgs_df,
                 _,
@@ -654,12 +653,6 @@ class PersistenceDA(AbstractDA):
                 da_run,
                 lake_gage_crosswalk = network.usgs_lake_gage_crosswalk,
                 res_source = 'usgs')
-            
-            # replace link ids with lake ids, for gages at waterbody outlets, 
-            # otherwise, gage data will not be assimilated at waterbody outlet
-            # segments.
-            if network.link_lake_crosswalk:
-                usgs_df = _reindex_link_to_lake_id(usgs_df, network.link_lake_crosswalk)
         
         # USACE
         if reservoir_da_parameters.get('reservoir_persistence_da').get('reservoir_persistence_usace', False):
@@ -1285,7 +1278,8 @@ def _create_reservoir_df(data_assimilation_parameters, reservoir_da_parameters, 
     res_files = [res_timeslices_folder.joinpath(f) for f in
                  da_run[res_source + '_timeslice_files']]
 			
-    if res_files:
+    # Skip reading when no lake has a gage of this type (the reader fails on an empty crosswalk).
+    if res_files and not lake_gage_crosswalk.empty:
 		
         reservoir_df = nhd_io.get_obs_from_timeslices(
             lake_gage_crosswalk,
