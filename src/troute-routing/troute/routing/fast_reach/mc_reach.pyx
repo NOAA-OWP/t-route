@@ -199,6 +199,13 @@ cpdef object compute_network_structured(
     const float[:] reservoir_usace_prev_persisted_flow,
     const float[:] reservoir_usace_persistence_update_time,
     const float[:] reservoir_usace_persistence_index,
+    const float[:,:] reservoir_usbr_obs,
+    const int[:] reservoir_usbr_wbody_idx,
+    const float[:] reservoir_usbr_time,
+    const float[:] reservoir_usbr_update_time,
+    const float[:] reservoir_usbr_prev_persisted_flow,
+    const float[:] reservoir_usbr_persistence_update_time,
+    const float[:] reservoir_usbr_persistence_index,
     const float[:,:] reservoir_rfc_obs,
     const int[:] reservoir_rfc_wbody_idx,
     const int[:] reservoir_rfc_totalCounts,
@@ -315,7 +322,9 @@ cpdef object compute_network_structured(
                     # If reservoir_type is 1, 2, or 3, then initialize Levelpool reservoir
                     # reservoir_type 1 is a straight levelpool reservoir.
                     # reservoir_types 2 and 3 are USGS and USACE Hybrid reservoirs, respectively.
-                    if (reservoir_types[wbody_index][0] >= 1 and reservoir_types[wbody_index][0] <= 3):
+                    # reservoir_type 7 is a USBR Hybrid reservoir.
+                    if ((reservoir_types[wbody_index][0] >= 1 and reservoir_types[wbody_index][0] <= 3)
+                        or reservoir_types[wbody_index][0] == 7):
                                             
                         # Initialize levelpool reservoir object
                         lp_obj =  MC_Levelpool(
@@ -433,6 +442,13 @@ cpdef object compute_network_structured(
     cdef np.ndarray[float, ndim=1] usgs_prev_persistence_index  = np.asarray(reservoir_usgs_persistence_index)
     cdef np.ndarray[float, ndim=1] usace_prev_persistence_index = np.asarray(reservoir_usace_persistence_index)
     cdef np.ndarray[int, ndim=1] rfc_timeseries_idx             = np.asarray(reservoir_rfc_timeseries_idx)
+
+    # USBR reservoir persistence DA arrays, same method as USGS/USACE
+    cdef np.ndarray[int, ndim=1] usbr_idx = np.asarray(reservoir_usbr_wbody_idx)
+    cdef np.ndarray[float, ndim=1] usbr_update_time = np.asarray(reservoir_usbr_update_time)
+    cdef np.ndarray[float, ndim=1] usbr_prev_persisted_outflow = np.asarray(reservoir_usbr_prev_persisted_flow)
+    cdef np.ndarray[float, ndim=1] usbr_persistence_update_time = np.asarray(reservoir_usbr_persistence_update_time)
+    cdef np.ndarray[float, ndim=1] usbr_prev_persistence_index = np.asarray(reservoir_usbr_persistence_index)
 
     # great lakes arrays
     cdef np.ndarray[int, ndim=1] gl_idx = np.asarray(great_lakes_idx)
@@ -575,9 +591,20 @@ cpdef object compute_network_structured(
                         persistence_update_time = usace_persistence_update_time[res_idx[0][0]] 
                         persistence_index       = usace_prev_persistence_index[res_idx[0][0]]
                         update_time             = usace_update_time[res_idx[0][0]] 
+
+                    # USBR reservoir hybrid DA inputs
+                    if r.reach.lp.wbody_type_code == 7:
+                        res_idx = np.where(usbr_idx == r.reach.lp.lake_number)
+                        wbody_gage_obs          = reservoir_usbr_obs[res_idx[0][0],:]
+                        wbody_gage_time         = reservoir_usbr_time
+                        prev_persisted_outflow  = usbr_prev_persisted_outflow[res_idx[0][0]]
+                        persistence_update_time = usbr_persistence_update_time[res_idx[0][0]]
+                        persistence_index       = usbr_prev_persistence_index[res_idx[0][0]]
+                        update_time             = usbr_update_time[res_idx[0][0]]
                         
-                    # Execute reservoir DA - both USGS(2) and USACE(3) types
-                    if r.reach.lp.wbody_type_code == 2 or r.reach.lp.wbody_type_code == 3:
+                    # Execute reservoir DA - USGS(2), USACE(3) and USBR(7) types
+                    if (r.reach.lp.wbody_type_code == 2 or r.reach.lp.wbody_type_code == 3
+                        or r.reach.lp.wbody_type_code == 7):
                         
                         #print('***********************************************************')
                         #print('calling reservoir DA code for lake_id:', r.reach.lp.lake_number) 
@@ -634,6 +661,13 @@ cpdef object compute_network_structured(
                         usace_prev_persisted_ouflow[res_idx[0][0]]   = new_persisted_outflow
                         usace_prev_persistence_index[res_idx[0][0]]  = new_persistence_index
                         usace_persistence_update_time[res_idx[0][0]] = new_persistence_update_time
+
+                    # update USBR DA reservoir state arrays
+                    if r.reach.lp.wbody_type_code == 7:
+                        usbr_update_time[res_idx[0][0]]             = new_update_time
+                        usbr_prev_persisted_outflow[res_idx[0][0]]  = new_persisted_outflow
+                        usbr_prev_persistence_index[res_idx[0][0]]  = new_persistence_index
+                        usbr_persistence_update_time[res_idx[0][0]] = new_persistence_update_time
 
 
                     # RFC reservoir hybrid DA inputs
@@ -841,5 +875,11 @@ cpdef object compute_network_structured(
             gl_prev_assim_ouflow,
             gl_prev_assim_timestamp,
             gl_update_time
+        ),
+        (
+            usbr_idx, usbr_update_time-((timestep-1)*dt),
+            usbr_prev_persisted_outflow,
+            usbr_prev_persistence_index,
+            usbr_persistence_update_time-((timestep-1)*dt)
         )
     )

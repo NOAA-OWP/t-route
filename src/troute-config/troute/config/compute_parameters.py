@@ -279,7 +279,7 @@ class StreamflowDA(BaseModel):
 
 class ReservoirPersistenceDA(BaseModel):
     """
-    Parameters controlling persistence reservoir DA. This if for USGS/USACE reservoirs.
+    Parameters controlling persistence reservoir DA. This if for USGS/USACE/USBR reservoirs.
     """
     reservoir_persistence_usgs: bool = False
     """
@@ -288,6 +288,10 @@ class ReservoirPersistenceDA(BaseModel):
     reservoir_persistence_usace: bool = False
     """
     If True, USACE reservoirs will perform data assimilation.
+    """
+    reservoir_persistence_usbr: bool = False
+    """
+    If True, USBR reservoirs will perform data assimilation.
     """
     reservoir_persistence_greatLake: bool = False
     """
@@ -372,6 +376,11 @@ class DataAssimilationParameters(BaseModel, extra='ignore'):
     """
     Directory path to usace timeslice files.
     NOTE: required for USACE reservoir DA
+    """
+    usbr_timeslices_folder: Optional[DirectoryPath] = None
+    """
+    Directory path to usbr timeslice files.
+    NOTE: required for USBR reservoir DA
     """
     canada_timeslices_folder: Optional[DirectoryPath] = None
     """

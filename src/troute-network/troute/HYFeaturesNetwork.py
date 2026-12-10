@@ -76,6 +76,7 @@ def read_geopkg(file_path, compute_parameters, waterbody_parameters, supernetwor
         data_assimilation_parameters.get('streamflow_da', {}).get('streamflow_nudging', False),
         persistence_da.get('reservoir_persistence_usgs', False),
         persistence_da.get('reservoir_persistence_usace', False),
+        persistence_da.get('reservoir_persistence_usbr', False),
         data_assimilation_parameters.get('reservoir_da', {}).get('reservoir_rfc_da', {}).get('reservoir_rfc_forecasts', False)
     ]):
         layers_to_read.append('hydrolocations')
@@ -719,6 +720,7 @@ class HYFeaturesNetwork(AbstractNetwork):
 
             self.data_assimilation_parameters['reservoir_da']['reservoir_persistence_da']['reservoir_persistence_usgs'] = False
             self.data_assimilation_parameters['reservoir_da']['reservoir_persistence_da']['reservoir_persistence_usace'] = False
+            self.data_assimilation_parameters['reservoir_da']['reservoir_persistence_da']['reservoir_persistence_usbr'] = False
             self.data_assimilation_parameters['reservoir_da']['reservoir_persistence_da']['reservoir_persistence_canada'] = False
             self.data_assimilation_parameters['reservoir_da']['reservoir_rfc_da']['reservoir_rfc_forecasts'] = False
             self.waterbody_parameters['break_network_at_waterbodies'] = False
@@ -758,7 +760,7 @@ class HYFeaturesNetwork(AbstractNetwork):
             # Strip leading and trailing whitespace from the new columns
             gages_df['type'] = gages_df['type'].str.strip()
             gages_df['gage_id'] = gages_df['gage_id'].str.strip()
-            gages_df = gages_df[gages_df['type'].isin(['nwis','rfc'])].drop(columns=['hl_reference'])
+            gages_df = gages_df[gages_df['type'].isin(['nwis','rfc','usbr'])].drop(columns=['hl_reference'])
             
             if 'flowline_id' in gages_df.columns:
                 gages_df['flowline_id'] = gages_df.flowline_id.astype(int)
@@ -847,6 +849,21 @@ class HYFeaturesNetwork(AbstractNetwork):
 
             #TODO: Verify that there are no USACE reservoirs in HFv4.0...
             self._usace_lake_gage_crosswalk = pd.DataFrame()
+
+            # USBR reservoirs: usbr- gages on lake segments, one gage per lake.
+            usbr_lake_df = lake_gage_df[lake_gage_df['type']=='usbr'].sort_values(['lake_id', 'gage_id'])
+            is_unused_gage = usbr_lake_df.duplicated(['lake_id'], keep='first')
+            unused_gages = usbr_lake_df[is_unused_gage]
+            if not unused_gages.empty:
+                LOG.warning(
+                    "%d lake(s) have more than one USBR gage; using the first by gage id. Not used: %s",
+                    unused_gages['lake_id'].nunique(), ', '.join(unused_gages['gage_id'].astype(str))
+                )
+            self._usbr_lake_gage_crosswalk = (
+                usbr_lake_df[~is_unused_gage]
+                .rename(columns={'lake_id': 'usbr_lake_id', 'gage_id': 'usbr_gage_id'})
+                .set_index('usbr_lake_id')[['usbr_gage_id']]
+            )
             # self._usace_lake_gage_crosswalk =  (
             #     lake_gage_df.loc[~usgs_ind].rename(columns={'lake_id': 'usace_lake_id', 'gages': 'usace_gage_id'}).
             #     set_index('usace_lake_id').
@@ -861,6 +878,7 @@ class HYFeaturesNetwork(AbstractNetwork):
             # Set waterbody types if DA is turned on:
             usgs_da = self.data_assimilation_parameters.get('reservoir_da',{}).get('reservoir_persistence_da',{}).get('reservoir_persistence_usgs',False)
             usace_da = self.data_assimilation_parameters.get('reservoir_da',{}).get('reservoir_persistence_da',{}).get('reservoir_persistence_usace',False)
+            usbr_da = self.data_assimilation_parameters.get('reservoir_da',{}).get('reservoir_persistence_da',{}).get('reservoir_persistence_usbr',False)
             rfc_da = self.data_assimilation_parameters.get('reservoir_da',{}).get('reservoir_rfc_da',{}).get('reservoir_rfc_forecasts',False)
             #NOTE: The order here matters. Some waterbody IDs have both a USGS gage designation and
             # a NID ID used for USACE gages. It seems the USGS gages should take precedent (based on
@@ -873,6 +891,14 @@ class HYFeaturesNetwork(AbstractNetwork):
                     "USACE gage ids yet. USACE reservoir DA is skipped."
                 )
                 self._waterbody_types_df.loc[self._usace_lake_gage_crosswalk.index,'reservoir_type'] = 3
+            if usbr_da:
+                if self._usbr_lake_gage_crosswalk.empty:
+                    LOG.warning(
+                        "reservoir_persistence_usbr is on, but the hydrofabric has no usbr gages "
+                        "on lakes. USBR reservoir DA is skipped."
+                    )
+                # Set after USACE and before USGS and RFC, which take priority at a lake with both.
+                self._waterbody_types_df.loc[self._usbr_lake_gage_crosswalk.index,'reservoir_type'] = 7
             if usgs_da:
                 self._waterbody_types_df.loc[self._usgs_lake_gage_crosswalk.index,'reservoir_type'] = 2
             if rfc_da:
@@ -894,6 +920,7 @@ class HYFeaturesNetwork(AbstractNetwork):
             self._gages = {}
             self._usgs_lake_gage_crosswalk = pd.DataFrame()
             self._usace_lake_gage_crosswalk = pd.DataFrame()
+            self._usbr_lake_gage_crosswalk = pd.DataFrame()
             self._rfc_lake_gage_crosswalk = pd.DataFrame()
             self._rfc_gage_crosswalk = pd.DataFrame()
     
@@ -1190,6 +1217,7 @@ class HYFeaturesNetwork(AbstractNetwork):
             'gages': self._gages,
             'usgs_lake_gage_crosswalk': self._usgs_lake_gage_crosswalk,
             'usace_lake_gage_crosswalk': self._usace_lake_gage_crosswalk,
+            'usbr_lake_gage_crosswalk': self.usbr_lake_gage_crosswalk,
             'rfc_lake_gage_crosswalk': self._rfc_lake_gage_crosswalk,
             'rfc_gage_crosswalk': self._rfc_gage_crosswalk,
             'duplicate_ids_df': self._duplicate_ids_df,
@@ -1230,6 +1258,7 @@ class HYFeaturesNetwork(AbstractNetwork):
             self._gages = inputs.get('gages',None)
             self._usgs_lake_gage_crosswalk = inputs.get('usgs_lake_gage_crosswalk',None)
             self._usace_lake_gage_crosswalk = inputs.get('usace_lake_gage_crosswalk',None)
+            self._usbr_lake_gage_crosswalk = inputs.get('usbr_lake_gage_crosswalk',pd.DataFrame())
             self._rfc_lake_gage_crosswalk = inputs.get('rfc_lake_gage_crosswalk',None)
             self._rfc_gage_crosswalk = inputs.get('rfc_gage_crosswalk',pd.DataFrame())
             self._duplicate_ids_df = inputs.get('duplicate_ids_df',None)

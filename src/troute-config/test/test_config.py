@@ -31,3 +31,31 @@ def test_naive_deserialization(file: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.chdir(file.parent)
     data = yaml.load(file.read_text(), Loader=yaml.Loader)
     Config(**data)
+
+
+def _hfv4_da_config(monkeypatch: pytest.MonkeyPatch) -> dict:
+    """Load the HFv4.0 LowerColorado DA config, from its own folder so relative paths resolve."""
+    case = ROOT_TEST_DIR / "LowerColorado_TX_v4"
+    monkeypatch.chdir(case)
+    return yaml.safe_load((case / "test_AnA_V4_HYFeature.yaml").read_text())
+
+
+def test_usbr_reservoir_da_keys(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    """The USBR flag and folder are kept by the config model (pydantic v1 drops unknown keys)."""
+    data = _hfv4_da_config(monkeypatch)
+    da = data["compute_parameters"]["data_assimilation_parameters"]
+    da["reservoir_da"]["reservoir_persistence_da"]["reservoir_persistence_usbr"] = True
+    da["usbr_timeslices_folder"] = str(tmp_path)
+    da = Config(**data).dict()["compute_parameters"]["data_assimilation_parameters"]
+    usbr_flag = da["reservoir_da"]["reservoir_persistence_da"]["reservoir_persistence_usbr"]
+    assert usbr_flag is True, "reservoir_persistence_usbr should be kept"
+    assert Path(da["usbr_timeslices_folder"]) == tmp_path, "usbr_timeslices_folder should be kept"
+
+
+def test_usbr_reservoir_da_needs_folder(monkeypatch: pytest.MonkeyPatch):
+    """Turning on USBR DA without a TimeSlice folder is a config error that names the key."""
+    data = _hfv4_da_config(monkeypatch)
+    da = data["compute_parameters"]["data_assimilation_parameters"]
+    da["reservoir_da"]["reservoir_persistence_da"]["reservoir_persistence_usbr"] = True
+    with pytest.raises(ValueError, match="usbr_timeslices_folder"):
+        Config(**data)
