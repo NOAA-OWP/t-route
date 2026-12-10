@@ -57,6 +57,23 @@ def _run(monkeypatch, tmp_path, edit):
     return loops
 
 
+@pytest.mark.parametrize("section", ["streamflow_da", "reservoir_da",
+                                     "reservoir_persistence_da", "reservoir_rfc_da"])
+def test_missing_da_section(monkeypatch, tmp_path, section):
+    """A config may leave out any DA section; the run completes as if it were empty."""
+    def edit(config):
+        compute = config["compute_parameters"]
+        da = compute["data_assimilation_parameters"]
+        if section in da:
+            del da[section]
+        else:
+            del da["reservoir_da"][section]
+        compute["forcing_parameters"]["nts"] = 12
+
+    loops = _run(monkeypatch, tmp_path, edit)
+    assert len(loops) == 1, f"the run without {section} should complete one loop"
+
+
 def test_usgs_reservoir_persistence_several_loops(monkeypatch, tmp_path):
     """Nudging plus USGS persistence runs several loops on a domain with no USGS-gaged lake.
 
