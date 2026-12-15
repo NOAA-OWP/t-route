@@ -415,6 +415,14 @@ class DataAssimilationParameters(BaseModel, extra='ignore'):
     )(coerce_none_to_default)
 
 
+REPLACED_FORCING_KEYS = {
+    "ssout": "use ssout_per_km, in m3/s per km of channel",
+    "et_input_folder": "use et_input_file, one netCDF file of ngen catchment output",
+    "et_file_pattern_filter": "use et_input_file, one netCDF file of ngen catchment output",
+}
+"""Replaced channel loss keys, with what to use instead."""
+
+
 class ForcingParameters(BaseModel):
     """
     Parameters controlling model forcing.
@@ -471,16 +479,17 @@ class ForcingParameters(BaseModel):
     File containing coastal model output.
     NOTE: Only used if running diffusive routing.
     """
-    et_input_folder: Optional[DirectoryPath] = None
+    et_input_file: Optional[FilePath] = None
     """
-    Folder of ngen CFE output files (one cat-<id>.csv per catchment). When set, channel
-    evaporation loss is removed from each channel segment: ET rate (ACTUAL_ET, m per CFE
-    output step) x peadj x top width x length. The CFE output step and the forcing
-    interval must divide one another.
+    NetCDF file of ngen catchment output (one file; variables with a time and a
+    catchment dimension). When set, channel evaporation loss is removed from each
+    channel segment: ET rate x peadj x top width x length. The ET output step and the
+    forcing interval must divide one another.
     """
-    et_file_pattern_filter: Literal["cat-*"] = "cat-*"
+    et_variable: str = "ACTUAL_ET"
     """
-    Globbing file pattern for the ET files in et_input_folder.
+    Name of the ET variable in et_input_file. Its units attribute must be a depth per
+    output step (m, mm) or a rate (m s-1, mm s-1, m h-1, mm h-1).
     """
     peadj: float = 1.0
     """
@@ -494,12 +503,14 @@ class ForcingParameters(BaseModel):
     """
 
     @root_validator(pre=True)
-    def _reject_ssout(cls, values):
-        # ssout (m3/s per segment) was replaced by ssout_per_km; refuse it rather than ignore it
-        if "ssout" in values:
+    def _reject_replaced_keys(cls, values):
+        # Keys from earlier channel loss versions: refuse them rather than ignore them
+        replaced = [
+            f"{key} ({hint})" for key, hint in REPLACED_FORCING_KEYS.items() if key in values
+        ]
+        if replaced:
             raise ValueError(
-                "forcing_parameters.ssout is no longer supported: use ssout_per_km "
-                "(m3/s per km of channel)."
+                "forcing_parameters keys no longer supported: " + "; ".join(replaced)
             )
         return values
 

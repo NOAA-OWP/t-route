@@ -22,9 +22,23 @@ import logging
 
 LOG = logging.getLogger('')
 
-CFE_TIME_COLUMN = "Time"
-CFE_ET_COLUMN = "ACTUAL_ET"
+DEFAULT_ET_VARIABLE = "ACTUAL_ET"
+CATCHMENT_PREFIX = "cat-"
 FLOWPATH_PREFIX = "fp-"
+SECONDS_PER_HOUR = 3600.0
+ET_DEPTH_UNITS = {"m": 1.0, "mm": 1.0e-3}
+"""Depth per output step: factor to metres."""
+ET_RATE_UNITS = {
+    "m s-1": 1.0,
+    "m/s": 1.0,
+    "mm s-1": 1.0e-3,
+    "mm/s": 1.0e-3,
+    "m h-1": 1.0 / SECONDS_PER_HOUR,
+    "m/h": 1.0 / SECONDS_PER_HOUR,
+    "mm h-1": 1.0e-3 / SECONDS_PER_HOUR,
+    "mm/h": 1.0e-3 / SECONDS_PER_HOUR,
+}
+"""Rate: factor to metres per second."""
 METERS_PER_KM = 1000.0
 __verbose__ = False
 __showtiming__ = False
@@ -340,7 +354,7 @@ class HYFeaturesNetwork(AbstractNetwork):
     """
     __slots__ = ["_upstream_terminal", "_nexus_latlon", "_duplicate_ids_df", "_ds", "_flowline_area_ratio",
                  "_upstream_flowpath_dict", "_downstream_flowpath_dict", "_compute_node_crosswalk_df",
-                 "_tnx_upstream_connections", "_rfc_gage_crosswalk", "_channel_loss", "_et_depth"]
+                 "_tnx_upstream_connections", "_rfc_gage_crosswalk", "_channel_loss"]
 
     def __init__(self, 
                  supernetwork_parameters, 
@@ -375,7 +389,6 @@ class HYFeaturesNetwork(AbstractNetwork):
         #TODO: Is this the best way to do this? And the best place to do this? -shorvath, Apr 3, 2026
         self._flowline_area_ratio = pd.DataFrame()
         self._channel_loss = None
-        self._et_depth = None
         
         if self.verbose:
             print("creating supernetwork connections set")
@@ -1137,26 +1150,31 @@ class HYFeaturesNetwork(AbstractNetwork):
     def build_channel_loss(self, run):
         """
         Channel loss (m3/s) per segment and forcing interval: the evaporation loss from
-        et_input_folder plus ssout_per_km x segment length. None when both are off. See
+        et_input_file plus ssout_per_km x segment length. None when both are off. See
         segment_catchments, channel_evaporation_loss and length_proportional_loss.
         """
-        et_folder = self.forcing_parameters.get("et_input_folder")
+        et_file = self.forcing_parameters.get("et_input_file")
         ssout_per_km = self.forcing_parameters.get("ssout_per_km", 0.0)
-        if not et_folder and not ssout_per_km:
+        if not et_file and not ssout_per_km:
             return None
 
         qlats = self._qlateral
         params = self.dataframe.reindex(qlats.index)
         loss = pd.DataFrame(0.0, index=qlats.index, columns=qlats.columns, dtype="float32")
-        if et_folder:
-            if self._et_depth is None:
-                pattern = self.forcing_parameters.get("et_file_pattern_filter", "cat-*")
-                self._et_depth = read_cfe_et(et_folder, pattern)
-            et_depth, et_step = self._et_depth
+        if et_file:
             interval = run["dt"] * run["qts_subdivisions"]
-            et_rate = et_rate_per_interval(
-                et_depth, et_step, forcing_column_times(qlats.columns), interval
+            times = forcing_column_times(qlats.columns)
+            if times.isna().all():
+                raise ValueError(
+                    "Channel evaporation loss needs lateral inflow columns labelled by time."
+                )
+            et_depth, et_step = read_et_netcdf(
+                et_file,
+                self.forcing_parameters.get("et_variable", DEFAULT_ET_VARIABLE),
+                times.min(),
+                times.max() + pd.Timedelta(seconds=interval),
             )
+            et_rate = et_rate_per_interval(et_depth, et_step, times, interval)
             catchments = segment_catchments(
                 qlats.index, self._compute_node_crosswalk_df, self._flowline_area_ratio
             )
@@ -1310,48 +1328,87 @@ def read_file(file_name):
 
     return df
 
-def read_cfe_et(folder, pattern):
+def read_et_netcdf(path, variable, start, end):
     """
-    Read ACTUAL_ET from ngen CFE output files, one cat-<id>.csv per catchment.
+    Read ET from a netCDF file of ngen catchment output, as depth (m) per output step,
+    for the output steps that overlap [start, end).
 
-    ngen stamps each row with the start of its output step, and ACTUAL_ET is the ET
-    depth (m) over that step. All files must share one evenly spaced output step.
+    The variable has one time dimension (a datetime coordinate; ngen stamps each step
+    with its start) and one catchment dimension (a coordinate of ids such as 'cat-12'
+    or 12). Its units attribute is a depth per output step (m, mm) or a rate (m s-1,
+    mm s-1, m h-1, mm h-1).
 
     Returns
     -------
     (depth, step): DataFrame of ET depth, float32, indexed by time, one column per
     catchment number; and the output step in seconds
     """
-    et = {}
-    steps = set()
-    for path in sorted(Path(folder).glob(pattern)):
-        if path.suffix != ".csv":
-            continue
-        df = pd.read_csv(
-            path, usecols=[CFE_TIME_COLUMN, CFE_ET_COLUMN], dtype={CFE_ET_COLUMN: "float32"}
-        )
-        times = pd.DatetimeIndex(pd.to_datetime(df[CFE_TIME_COLUMN]))
+    with xr.open_dataset(path) as ds:
+        if variable not in ds.variables:
+            raise ValueError(
+                f"{path} has no variable '{variable}'; set forcing_parameters.et_variable."
+            )
+        et = ds[variable]
+        time_dim, catchment_dim = _et_dimensions(et, path)
+        times = pd.DatetimeIndex(et[time_dim].values)
         spacing = np.unique(np.diff(times.values).astype("timedelta64[s]").astype(int))
         if len(spacing) != 1 or spacing[0] <= 0:
             raise ValueError(
-                f"Cannot find a single timestep in the Time column of {path}; "
-                "ET files need two or more evenly spaced rows."
+                f"Cannot find a single timestep in the {time_dim} coordinate of {path}; "
+                "ET needs two or more evenly spaced times."
             )
-        steps.add(int(spacing[0]))
-        catchment = int(path.stem.split("-", 1)[1])
-        et[catchment] = pd.Series(df[CFE_ET_COLUMN].to_numpy(), index=times)
-    if not et:
-        raise FileNotFoundError(f"No ET files matching '{pattern}' in {folder}")
-    if len(steps) > 1:
-        raise ValueError(f"ET files in {folder} have different timesteps: {sorted(steps)} s")
-    step = steps.pop()
-    if step > 3600:
-        LOG.warning(
-            f"ET files have a {step} s timestep. CFE updates hourly, and with a longer ngen "
-            "output step each row holds only the last hour's ACTUAL_ET, so the channel "
-            "loss will be too small."
+        step = int(spacing[0])
+        to_metres = _et_depth_factor(et.attrs.get("units"), variable, step)
+        if step > SECONDS_PER_HOUR:
+            LOG.warning(
+                f"{path} has a {step} s output step. CFE updates hourly, and with a longer "
+                "ngen output step its ACTUAL_ET holds only the last hour, so the channel "
+                "loss would be too small."
+            )
+        window = et.sel({time_dim: slice(start - pd.Timedelta(seconds=step), end)})
+        window = window.transpose(time_dim, catchment_dim)
+        values = (window.values * to_metres).astype("float32")
+        window_times = pd.DatetimeIndex(window[time_dim].values)
+        ids = pd.Index(window[catchment_dim].values)
+    if ids.dtype == object:
+        ids = ids.map(lambda i: i.decode() if isinstance(i, bytes) else str(i))
+    numbers = pd.to_numeric(
+        pd.Index(ids.astype(str)).str.replace(CATCHMENT_PREFIX, "", regex=False), errors="coerce"
+    )
+    keep = ~np.isnan(numbers)
+    return (
+        pd.DataFrame(values[:, keep], index=window_times, columns=numbers[keep].astype(int)),
+        step,
+    )
+
+def _et_dimensions(et, path):
+    """Time and catchment dimension names of the ET variable, or a clear error."""
+    time_dims = [
+        dim for dim in et.dims
+        if dim in et.coords and np.issubdtype(et[dim].dtype, np.datetime64)
+    ]
+    other_dims = [dim for dim in et.dims if dim not in time_dims]
+    if et.ndim != 2 or len(time_dims) != 1 or other_dims[0] not in et.coords:
+        raise ValueError(
+            f"ET variable '{et.name}' in {path} must have two dimensions: time, with a "
+            f"datetime coordinate, and catchment, with a coordinate of catchment ids. "
+            f"Found {et.dims}."
         )
-    return pd.DataFrame(et).sort_index(), step
+    return time_dims[0], other_dims[0]
+
+def _et_depth_factor(units, variable, step):
+    """Factor that turns the ET variable's values into depth (m) per output step."""
+    if units is None:
+        raise ValueError(f"ET variable '{variable}' has no units attribute.")
+    units = units.strip()
+    if units in ET_DEPTH_UNITS:
+        return ET_DEPTH_UNITS[units]
+    if units in ET_RATE_UNITS:
+        return ET_RATE_UNITS[units] * step
+    raise ValueError(
+        f"ET variable '{variable}' has units '{units}'; supported are "
+        f"{sorted(ET_DEPTH_UNITS)} per output step and rates {sorted(ET_RATE_UNITS)}."
+    )
 
 def et_rate_per_interval(depth, step, times, interval):
     """

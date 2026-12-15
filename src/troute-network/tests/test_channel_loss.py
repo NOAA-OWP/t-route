@@ -1,5 +1,5 @@
 """
-Tests of the channel evaporation loss built from CFE ET files: reading the files, mapping
+Tests of the channel loss: reading ET from a netCDF file of catchment output, mapping
 catchments to segments, averaging ET over forcing intervals and computing the loss.
 """
 from datetime import datetime
@@ -8,13 +8,14 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
+import xarray as xr
 
 from troute.HYFeaturesNetwork import (
     HYFeaturesNetwork,
     channel_evaporation_loss,
     et_rate_per_interval,
     length_proportional_loss,
-    read_cfe_et,
+    read_et_netcdf,
     segment_catchments,
 )
 from troute.config.compute_parameters import ForcingParameters
@@ -24,26 +25,35 @@ HOURS = pd.date_range("2023-04-01 00:00", periods=4, freq="h")
 HOUR = 3600
 
 
-def write_et(folder, catchment, values, times=HOURS):
-    """Write a CFE-style output file cat-<catchment>.csv with the given ACTUAL_ET values."""
-    pd.DataFrame(
-        {"Time Step": range(len(times)), "Time": times.strftime("%Y-%m-%d %H:%M:%S"),
-         "POTENTIAL_ET": 1.0, "ACTUAL_ET": values}
-    ).to_csv(Path(folder, f"cat-{catchment}.csv"), index=False)
+def write_et(folder, columns, times=HOURS, units="m", variable="ACTUAL_ET"):
+    """
+    Write a catchment output file et.nc with one ET variable (time x catchment) and
+    return its path. columns maps a catchment number to its values over times; units
+    None leaves out the units attribute.
+    """
+    ids = [f"cat-{n}" for n in columns]
+    data = np.column_stack([np.broadcast_to(np.asarray(v, dtype="float32"), len(times))
+                            for v in columns.values()])
+    attrs = {} if units is None else {"units": units}
+    ds = xr.Dataset({variable: (("time", "catchment"), data, attrs)},
+                    coords={"time": times, "catchment": ids})
+    path = Path(folder, "et.nc")
+    ds.to_netcdf(path)
+    return path
 
 
-def hourly_rate(folder, times=HOURS):
-    """Read the ET files in folder and return their mean rate (m/s) per hour of times."""
-    depth, step = read_cfe_et(folder, "cat-*")
+def hourly_rate(path, times=HOURS, variable="ACTUAL_ET"):
+    """Read the ET file and return its mean rate (m/s) per hour of times."""
+    depth, step = read_et_netcdf(path, variable, times[0], times[-1] + pd.Timedelta(hours=1))
     return et_rate_per_interval(depth, step, times, HOUR)
 
 
 def test_loss_units_and_peadj(tmp_path):
     """The loss is ET rate x peadj x top width x length, in m3/s."""
-    write_et(tmp_path, 1, 0.001)
+    path = write_et(tmp_path, {1: 0.001})
     catchments = pd.Series([1], index=[1])
     loss = channel_evaporation_loss(
-        hourly_rate(tmp_path), catchments, pd.Series([10.0], index=[1]),
+        hourly_rate(path), catchments, pd.Series([10.0], index=[1]),
         pd.Series([1000.0], index=[1]), peadj=2.0,
     )
     expected = 2.0 * 0.001 / HOUR * 10.0 * 1000.0
@@ -53,22 +63,21 @@ def test_loss_units_and_peadj(tmp_path):
 
 
 def test_unmatched_catchments_and_segments(tmp_path):
-    """ET files without a segment are ignored; segments without an ET file get no loss."""
-    write_et(tmp_path, 1, 0.001)
-    write_et(tmp_path, 99, 0.5)
+    """ET for catchments without a segment is ignored; segments without ET get no loss."""
+    path = write_et(tmp_path, {1: 0.001, 99: 0.5})
     catchments = pd.Series([1, 2], index=[1, 2])
     width = pd.Series([10.0, 10.0], index=[1, 2])
     length = pd.Series([1000.0, 1000.0], index=[1, 2])
-    loss = channel_evaporation_loss(hourly_rate(tmp_path), catchments, width, length, 1.0)
+    loss = channel_evaporation_loss(hourly_rate(path), catchments, width, length, 1.0)
     assert list(loss.index) == [1, 2], "the loss should have one row per segment, nothing for cat-99"
-    assert (loss.loc[2] == 0).all(), "a segment without an ET file should get no loss"
+    assert (loss.loc[2] == 0).all(), "a segment without ET should get no loss"
 
 
 def test_nan_and_missing_hours_give_no_loss(tmp_path):
     """NaN ET and hours missing from the file give zero loss, not NaN."""
-    write_et(tmp_path, 1, [0.001, np.nan, 0.001], times=HOURS[:3])
+    path = write_et(tmp_path, {1: [0.001, np.nan, 0.001]}, times=HOURS[:3])
     loss = channel_evaporation_loss(
-        hourly_rate(tmp_path), pd.Series([1], index=[1]),
+        hourly_rate(path), pd.Series([1], index=[1]),
         pd.Series([10.0], index=[1]), pd.Series([1000.0], index=[1]), 1.0,
     )
     expected = [0.001 / HOUR * 1e4, 0.0, 0.001 / HOUR * 1e4, 0.0]
@@ -77,17 +86,17 @@ def test_nan_and_missing_hours_give_no_loss(tmp_path):
 
 
 def test_no_time_overlap_raises(tmp_path):
-    """ET files that cover none of the forcing times are an error, not a silent zero loss."""
-    write_et(tmp_path, 1, 0.001, times=HOURS + pd.Timedelta(days=10))
+    """ET that covers none of the forcing times is an error, not a silent zero loss."""
+    path = write_et(tmp_path, {1: 0.001}, times=HOURS + pd.Timedelta(days=10))
     with pytest.raises(ValueError, match="No ET time"):
-        hourly_rate(tmp_path)
+        hourly_rate(path)
 
 
 def test_shorter_et_step_is_summed_over_the_interval(tmp_path):
     """30 min ET rows are summed into 1 h intervals; a missing row counts as no loss."""
     times = pd.DatetimeIndex(["2023-04-01 00:00", "2023-04-01 00:30", "2023-04-01 01:00"])
-    write_et(tmp_path, 1, [0.001, 0.003, 0.002], times=times)
-    rate = hourly_rate(tmp_path)[1]
+    path = write_et(tmp_path, {1: [0.001, 0.003, 0.002]}, times=times)
+    rate = hourly_rate(path)[1]
     np.testing.assert_allclose(rate.iloc[:2], [0.004 / HOUR, 0.002 / HOUR], rtol=1e-6,
                                err_msg="hour 0 sums two rows; hour 1 has one row, the 01:30 row is missing")
     assert (rate.iloc[2:] == 0).all(), "hours without ET rows should have zero rate"
@@ -95,9 +104,9 @@ def test_shorter_et_step_is_summed_over_the_interval(tmp_path):
 
 def test_longer_et_step_is_spread_over_the_intervals(tmp_path):
     """A 2 h ET row is spread evenly over the two 1 h intervals it covers."""
-    write_et(tmp_path, 1, [0.002, 0.004],
-             times=pd.DatetimeIndex(["2023-04-01 00:00", "2023-04-01 02:00"]))
-    rate = hourly_rate(tmp_path)[1]
+    path = write_et(tmp_path, {1: [0.002, 0.004]},
+                    times=pd.DatetimeIndex(["2023-04-01 00:00", "2023-04-01 02:00"]))
+    rate = hourly_rate(path)[1]
     np.testing.assert_allclose(rate, np.array([0.002, 0.002, 0.004, 0.004]) / (2 * HOUR), rtol=1e-6,
                                err_msg="each hour should get the rate of the 2 h row that covers it")
 
@@ -109,17 +118,59 @@ def test_longer_et_step_is_spread_over_the_intervals(tmp_path):
 ], ids=["not_dividing", "single_row", "uneven"])
 def test_unusable_et_timestep_raises(tmp_path, times, match):
     """ET steps that can't be found, or don't divide the forcing interval, are errors."""
-    write_et(tmp_path, 1, 0.001, times=times)
+    path = write_et(tmp_path, {1: 0.001}, times=times)
     with pytest.raises(ValueError, match=match):
-        hourly_rate(tmp_path)
+        hourly_rate(path)
 
 
-def test_files_with_different_timesteps_raise(tmp_path):
-    """All ET files must share one output step."""
-    write_et(tmp_path, 1, 0.001)
-    write_et(tmp_path, 2, 0.001, times=pd.date_range("2023-04-01", periods=4, freq="30min"))
-    with pytest.raises(ValueError, match="different timesteps"):
-        read_cfe_et(tmp_path, "cat-*")
+@pytest.mark.parametrize("units,values,expected", [
+    ("mm", 1.0, 0.001 / HOUR),
+    ("m s-1", 0.001 / HOUR, 0.001 / HOUR),
+    ("mm h-1", 1.0, 0.001 / HOUR),
+], ids=["mm_per_step", "metres_per_second", "mm_per_hour"])
+def test_et_units_are_converted(tmp_path, units, values, expected):
+    """Depths per output step and rates are both turned into the same rate (m/s)."""
+    path = write_et(tmp_path, {1: values}, units=units)
+    np.testing.assert_allclose(hourly_rate(path)[1], expected, rtol=1e-6,
+                               err_msg=f"1 mm per hour given in '{units}' should be 0.001 m per hour")
+
+
+@pytest.mark.parametrize("units,match", [
+    (None, "no units attribute"),
+    ("kg m-2", "supported are"),
+], ids=["missing", "unsupported"])
+def test_unusable_et_units_raise(tmp_path, units, match):
+    """Missing or unknown units are an error, never a guess."""
+    path = write_et(tmp_path, {1: 0.001}, units=units)
+    with pytest.raises(ValueError, match=match):
+        hourly_rate(path)
+
+
+def test_et_variable_name_is_configurable(tmp_path):
+    """The ET variable is found by name, and a missing name is a clear error."""
+    path = write_et(tmp_path, {1: 0.001}, variable="evap")
+    assert hourly_rate(path, variable="evap")[1].iloc[0] > 0, "the named variable should be read"
+    with pytest.raises(ValueError, match="et_variable"):
+        hourly_rate(path, variable="ACTUAL_ET")
+
+
+def test_et_layout_must_be_time_by_catchment(tmp_path):
+    """An ET variable without a datetime dimension and a catchment dimension is rejected."""
+    ds = xr.Dataset({"ACTUAL_ET": (("step", "catchment"), np.zeros((2, 1), "float32"), {"units": "m"})},
+                    coords={"step": [0, 1], "catchment": ["cat-1"]})
+    path = Path(tmp_path, "bad.nc")
+    ds.to_netcdf(path)
+    with pytest.raises(ValueError, match="two dimensions"):
+        hourly_rate(path)
+
+
+def test_only_the_window_is_read(tmp_path):
+    """Only ET times overlapping the requested window are read."""
+    path = write_et(tmp_path, {1: 0.001}, times=pd.date_range("2023-04-01", periods=48, freq="h"))
+    depth, _ = read_et_netcdf(path, "ACTUAL_ET", pd.Timestamp("2023-04-01 10:00"),
+                              pd.Timestamp("2023-04-01 13:00"))
+    assert depth.index.min() >= pd.Timestamp("2023-04-01 09:00"), "nothing before the window's first step"
+    assert depth.index.max() <= pd.Timestamp("2023-04-01 13:00"), "nothing after the window"
 
 
 def test_flowline_mode_maps_catchment_to_its_flowlines():
@@ -142,8 +193,8 @@ def test_flowline_mode_needs_flowpath_id():
 
 def test_compute_nodes_sum_to_unsplit_segment(tmp_path):
     """Nodes take their parent's ET rate and their own size, so they add up to the parent."""
-    write_et(tmp_path, 5, 0.001)
-    rate = hourly_rate(tmp_path)
+    path = write_et(tmp_path, {5: 0.001})
+    rate = hourly_rate(path)
     whole = channel_evaporation_loss(
         rate, segment_catchments(pd.Index([5]), None, None),
         pd.Series([10.0], index=[5]), pd.Series([900.0], index=[5]), 1.0,
@@ -158,7 +209,7 @@ def test_compute_nodes_sum_to_unsplit_segment(tmp_path):
                                err_msg="three 300 m nodes should lose what the 900 m segment loses")
 
 
-def lower_colorado_network(key, et_folder, ssout_per_km=0.0):
+def lower_colorado_network(key, et_file, ssout_per_km=0.0):
     """Build the HFv4.0 LowerColorado test network in flowpath or flowline mode."""
     columns = {"key": f"{key}_id", "downstream": f"{key}_toid", "dx": "lengthm", "n": "n",
                "ncc": "nCC", "s0": "So", "bw": "BtmWdth", "waterbody": "lake_id", "tw": "TopWdth",
@@ -168,7 +219,7 @@ def lower_colorado_network(key, et_folder, ssout_per_km=0.0):
         "qlat_input_file": "LowerColorado_forcing_20230401.nc",
         "qlat_file_pattern_filter": "*NEXOUT",
         "dt": 300, "nts": 24, "qts_subdivisions": 12, "max_loop_size": 24,
-        "et_input_folder": et_folder, "et_file_pattern_filter": "cat-*", "peadj": 1.0,
+        "et_input_file": et_file, "peadj": 1.0,
         "ssout_per_km": ssout_per_km,
     }
     da = {"streamflow_da": {"streamflow_nudging": False},
@@ -191,10 +242,15 @@ def test_length_proportional_loss_is_discretization_invariant():
     assert parts.sum() == pytest.approx(whole.sum()), "splitting a segment should not change the total"
 
 
-def test_config_rejects_old_ssout_key():
-    """The old per-segment ssout key raises instead of being silently ignored."""
-    with pytest.raises(ValueError, match="ssout_per_km"):
-        ForcingParameters(ssout=0.1)
+@pytest.mark.parametrize("key,replacement", [
+    ("ssout", "ssout_per_km"),
+    ("et_input_folder", "et_input_file"),
+    ("et_file_pattern_filter", "et_input_file"),
+])
+def test_config_rejects_replaced_keys(key, replacement):
+    """Replaced channel loss keys raise, naming the replacement, instead of being ignored."""
+    with pytest.raises(ValueError, match=replacement):
+        ForcingParameters(**{key: 1})
 
 
 def test_lower_colorado_ssout_per_km_only():
@@ -208,7 +264,7 @@ def test_lower_colorado_ssout_per_km_only():
 
 
 def test_lower_colorado_loss_off():
-    """Without et_input_folder or ssout_per_km the network holds no loss."""
+    """Without et_input_file or ssout_per_km the network holds no loss."""
     network = lower_colorado_network("flowpath", None)
     assert network.channel_loss is None, "no ET input configured, so no loss should be built"
 
@@ -217,9 +273,9 @@ def test_lower_colorado_loss_off():
 def test_lower_colorado_mapping(tmp_path, key):
     """On the HFv4.0 test domain, cat-N feeds flowpath N or the routed flowlines of fp-N."""
     catchments = [598108, 598754]
-    for n in catchments:
-        write_et(tmp_path, n, 0.0002, times=pd.date_range("2023-04-01", periods=30, freq="h"))
-    network = lower_colorado_network(key, tmp_path)
+    path = write_et(tmp_path, {n: 0.0002 for n in catchments},
+                    times=pd.date_range("2023-04-01", periods=30, freq="h"))
+    network = lower_colorado_network(key, path)
     loss = network.channel_loss
     assert loss.index.equals(network.qlateral.index), "loss rows should match lateral inflow rows"
     assert loss.columns.equals(network.qlateral.columns), "loss columns should match lateral inflow times"
