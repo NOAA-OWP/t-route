@@ -13,9 +13,11 @@ from troute.HYFeaturesNetwork import (
     HYFeaturesNetwork,
     channel_evaporation_loss,
     et_rate_per_interval,
+    length_proportional_loss,
     read_cfe_et,
     segment_catchments,
 )
+from troute.config.compute_parameters import ForcingParameters
 
 _lower_colorado = Path(__file__).parents[3].joinpath("test", "LowerColorado_TX_v4")
 HOURS = pd.date_range("2023-04-01 00:00", periods=4, freq="h")
@@ -156,7 +158,7 @@ def test_compute_nodes_sum_to_unsplit_segment(tmp_path):
                                err_msg="three 300 m nodes should lose what the 900 m segment loses")
 
 
-def lower_colorado_network(key, et_folder):
+def lower_colorado_network(key, et_folder, ssout_per_km=0.0):
     """Build the HFv4.0 LowerColorado test network in flowpath or flowline mode."""
     columns = {"key": f"{key}_id", "downstream": f"{key}_toid", "dx": "lengthm", "n": "n",
                "ncc": "nCC", "s0": "So", "bw": "BtmWdth", "waterbody": "lake_id", "tw": "TopWdth",
@@ -167,6 +169,7 @@ def lower_colorado_network(key, et_folder):
         "qlat_file_pattern_filter": "*NEXOUT",
         "dt": 300, "nts": 24, "qts_subdivisions": 12, "max_loop_size": 24,
         "et_input_folder": et_folder, "et_file_pattern_filter": "cat-*", "peadj": 1.0,
+        "ssout_per_km": ssout_per_km,
     }
     da = {"streamflow_da": {"streamflow_nudging": False},
           "reservoir_da": {"reservoir_persistence_da": {}, "reservoir_rfc_da": {}}}
@@ -180,10 +183,34 @@ def lower_colorado_network(key, et_folder):
     return network
 
 
+def test_length_proportional_loss_is_discretization_invariant():
+    """ssout_per_km x length: one 900 m segment loses what three 300 m segments lose."""
+    whole = length_proportional_loss(pd.Series([900.0]), rate_per_km=0.01)
+    parts = length_proportional_loss(pd.Series([300.0, 300.0, 300.0]), rate_per_km=0.01)
+    assert whole.sum() == pytest.approx(0.009), "0.01 m3/s per km over 0.9 km is 0.009 m3/s"
+    assert parts.sum() == pytest.approx(whole.sum()), "splitting a segment should not change the total"
+
+
+def test_config_rejects_old_ssout_key():
+    """The old per-segment ssout key raises instead of being silently ignored."""
+    with pytest.raises(ValueError, match="ssout_per_km"):
+        ForcingParameters(ssout=0.1)
+
+
+def test_lower_colorado_ssout_per_km_only():
+    """With only ssout_per_km, each segment loses the rate x its length at every interval."""
+    network = lower_colorado_network("flowpath", None, ssout_per_km=0.01)
+    loss = network.channel_loss
+    expected = (0.01 * network.dataframe.reindex(loss.index)["dx"] / 1000.0).fillna(0.0)
+    np.testing.assert_allclose(loss.iloc[:, 0], expected, rtol=1e-5,
+                               err_msg="loss should be ssout_per_km x length in km")
+    assert (loss.nunique(axis=1) == 1).all(), "a constant loss should not vary in time"
+
+
 def test_lower_colorado_loss_off():
-    """Without et_input_folder the network holds no loss."""
+    """Without et_input_folder or ssout_per_km the network holds no loss."""
     network = lower_colorado_network("flowpath", None)
-    assert network.eloss is None, "no ET input configured, so no loss should be built"
+    assert network.channel_loss is None, "no ET input configured, so no loss should be built"
 
 
 @pytest.mark.parametrize("key", ["flowpath", "flowline"])
@@ -193,7 +220,7 @@ def test_lower_colorado_mapping(tmp_path, key):
     for n in catchments:
         write_et(tmp_path, n, 0.0002, times=pd.date_range("2023-04-01", periods=30, freq="h"))
     network = lower_colorado_network(key, tmp_path)
-    loss = network.eloss
+    loss = network.channel_loss
     assert loss.index.equals(network.qlateral.index), "loss rows should match lateral inflow rows"
     assert loss.columns.equals(network.qlateral.columns), "loss columns should match lateral inflow times"
 

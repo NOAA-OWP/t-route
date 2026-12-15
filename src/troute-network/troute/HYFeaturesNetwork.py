@@ -25,6 +25,7 @@ LOG = logging.getLogger('')
 CFE_TIME_COLUMN = "Time"
 CFE_ET_COLUMN = "ACTUAL_ET"
 FLOWPATH_PREFIX = "fp-"
+METERS_PER_KM = 1000.0
 __verbose__ = False
 __showtiming__ = False
 
@@ -339,7 +340,7 @@ class HYFeaturesNetwork(AbstractNetwork):
     """
     __slots__ = ["_upstream_terminal", "_nexus_latlon", "_duplicate_ids_df", "_ds", "_flowline_area_ratio",
                  "_upstream_flowpath_dict", "_downstream_flowpath_dict", "_compute_node_crosswalk_df",
-                 "_tnx_upstream_connections", "_rfc_gage_crosswalk", "_eloss", "_et_depth"]
+                 "_tnx_upstream_connections", "_rfc_gage_crosswalk", "_channel_loss", "_et_depth"]
 
     def __init__(self, 
                  supernetwork_parameters, 
@@ -373,7 +374,7 @@ class HYFeaturesNetwork(AbstractNetwork):
 
         #TODO: Is this the best way to do this? And the best place to do this? -shorvath, Apr 3, 2026
         self._flowline_area_ratio = pd.DataFrame()
-        self._eloss = None
+        self._channel_loss = None
         self._et_depth = None
         
         if self.verbose:
@@ -466,9 +467,9 @@ class HYFeaturesNetwork(AbstractNetwork):
         return self._waterbody_connections
     
     @property
-    def eloss(self):
-        """Channel evaporation loss (m3/s), shaped like qlateral, or None when off."""
-        return self._eloss
+    def channel_loss(self):
+        """Channel loss (m3/s), shaped like qlateral, or None when off."""
+        return self._channel_loss
 
     @property
     def rfc_gage_crosswalk(self):
@@ -1131,37 +1132,45 @@ class HYFeaturesNetwork(AbstractNetwork):
                 )
         
         self._qlateral = qlats_df
-        self._eloss = self.build_channel_loss(run)
+        self._channel_loss = self.build_channel_loss(run)
 
     def build_channel_loss(self, run):
         """
-        Channel evaporation loss (m3/s) per segment and forcing interval, or None when
-        et_input_folder is not set. See segment_catchments and channel_evaporation_loss.
+        Channel loss (m3/s) per segment and forcing interval: the evaporation loss from
+        et_input_folder plus ssout_per_km x segment length. None when both are off. See
+        segment_catchments, channel_evaporation_loss and length_proportional_loss.
         """
         et_folder = self.forcing_parameters.get("et_input_folder")
-        if not et_folder:
+        ssout_per_km = self.forcing_parameters.get("ssout_per_km", 0.0)
+        if not et_folder and not ssout_per_km:
             return None
-        if self._et_depth is None:
-            pattern = self.forcing_parameters.get("et_file_pattern_filter", "cat-*")
-            self._et_depth = read_cfe_et(et_folder, pattern)
-        et_depth, et_step = self._et_depth
 
         qlats = self._qlateral
-        interval = run["dt"] * run["qts_subdivisions"]
-        et_rate = et_rate_per_interval(et_depth, et_step, forcing_column_times(qlats.columns), interval)
-        catchments = segment_catchments(
-            qlats.index, self._compute_node_crosswalk_df, self._flowline_area_ratio
-        )
-        matched = et_depth.columns.isin(catchments.values)
-        LOG.info(
-            f"Channel loss: {matched.sum()} of {len(matched)} ET catchments match network segments."
-        )
         params = self.dataframe.reindex(qlats.index)
-        loss = channel_evaporation_loss(
-            et_rate, catchments, params["tw"], params["dx"],
-            self.forcing_parameters.get("peadj", 1.0),
-        )
-        loss.columns = qlats.columns
+        loss = pd.DataFrame(0.0, index=qlats.index, columns=qlats.columns, dtype="float32")
+        if et_folder:
+            if self._et_depth is None:
+                pattern = self.forcing_parameters.get("et_file_pattern_filter", "cat-*")
+                self._et_depth = read_cfe_et(et_folder, pattern)
+            et_depth, et_step = self._et_depth
+            interval = run["dt"] * run["qts_subdivisions"]
+            et_rate = et_rate_per_interval(
+                et_depth, et_step, forcing_column_times(qlats.columns), interval
+            )
+            catchments = segment_catchments(
+                qlats.index, self._compute_node_crosswalk_df, self._flowline_area_ratio
+            )
+            matched = et_depth.columns.isin(catchments.values)
+            LOG.info(
+                f"Channel loss: {matched.sum()} of {len(matched)} ET catchments match network segments."
+            )
+            evaporation = channel_evaporation_loss(
+                et_rate, catchments, params["tw"], params["dx"],
+                self.forcing_parameters.get("peadj", 1.0),
+            )
+            loss += evaporation.to_numpy()
+        if ssout_per_km:
+            loss = loss.add(length_proportional_loss(params["dx"], ssout_per_km), axis=0)
         return loss
 
     ######################################################################
@@ -1436,6 +1445,13 @@ def channel_evaporation_loss(et_rate, catchments, top_width, length, peadj):
     area = (top_width * length).to_numpy(dtype="float64")
     loss = np.nan_to_num(rate * (area * peadj)[:, None], nan=0.0)
     return pd.DataFrame(loss.astype("float32"), index=catchments.index, columns=et_rate.index)
+
+def length_proportional_loss(length, rate_per_km):
+    """
+    Constant channel loss (m3/s) of each segment: rate_per_km (m3/s per km) x length (m).
+    Segments without a length get no loss.
+    """
+    return (length * (rate_per_km / METERS_PER_KM)).fillna(0.0).astype("float32")
 
 def forcing_column_times(columns):
     """Times of lateral inflow columns, labelled like 202304010000 or as date strings."""

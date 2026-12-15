@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field, validator
+from pydantic import BaseModel, Field, root_validator, validator
 from datetime import datetime
 
 from typing import Optional, List, Union
@@ -486,10 +486,22 @@ class ForcingParameters(BaseModel):
     """
     Scale factor applied to the ET channel loss.
     """
-    ssout: float = 0.0
+    ssout_per_km: float = 0.0
     """
-    Constant channel loss (m3/s) removed from every Muskingum-Cunge segment.
+    Constant channel loss per km of channel (m3/s per km). Each Muskingum-Cunge segment
+    loses this rate x its length, so the total does not depend on how the network is
+    divided into segments.
     """
+
+    @root_validator(pre=True)
+    def _reject_ssout(cls, values):
+        # ssout (m3/s per segment) was replaced by ssout_per_km; refuse it rather than ignore it
+        if "ssout" in values:
+            raise ValueError(
+                "forcing_parameters.ssout is no longer supported: use ssout_per_km "
+                "(m3/s per km of channel)."
+            )
+        return values
 
 
 ComputeParameters.update_forward_refs()
