@@ -21,6 +21,10 @@ import re
 import logging
 
 LOG = logging.getLogger('')
+
+CFE_TIME_COLUMN = "Time"
+CFE_ET_COLUMN = "ACTUAL_ET"
+FLOWPATH_PREFIX = "fp-"
 __verbose__ = False
 __showtiming__ = False
 
@@ -1132,14 +1136,7 @@ class HYFeaturesNetwork(AbstractNetwork):
     def build_channel_loss(self, run):
         """
         Channel evaporation loss (m3/s) per segment and forcing interval, or None when
-        et_input_folder is not set.
-
-        The loss is the ET rate x peadj x top width x length. The ET rate comes from
-        ACTUAL_ET, the depth (m) per CFE output step in the file of catchment cat-N,
-        averaged over each forcing interval (see et_rate_per_interval). Catchment cat-N
-        feeds flowpath N, or in flowline mode every routed flowline of flowpath fp-N.
-        Compute nodes take the ET rate of their parent segment and their own width and
-        length. Times and segments without ET, and NaN, get no loss.
+        et_input_folder is not set. See segment_catchments and channel_evaporation_loss.
         """
         et_folder = self.forcing_parameters.get("et_input_folder")
         if not et_folder:
@@ -1151,46 +1148,21 @@ class HYFeaturesNetwork(AbstractNetwork):
 
         qlats = self._qlateral
         interval = run["dt"] * run["qts_subdivisions"]
-        times = forcing_column_times(qlats.columns)
-        et_rate = et_rate_per_interval(et_depth, et_step, times, interval)
-
-        # Original segment of each row (differs from the row id only with compute nodes)
-        crosswalk = self._compute_node_crosswalk_df
-        if crosswalk is not None and not crosswalk.empty:
-            parent = crosswalk.set_index("key")["original_key"].reindex(qlats.index)
-        else:
-            parent = pd.Series(qlats.index, index=qlats.index)
-
-        # Catchment number of each row
-        if self._flowline_area_ratio is not None and not self._flowline_area_ratio.empty:
-            if "flowpath_id" not in self._flowline_area_ratio.columns:
-                raise ValueError(
-                    "Channel loss in flowline mode needs flowpath_id in the preprocessed "
-                    "network data. Re-run preprocessing."
-                )
-            flowline_catchment = pd.Series(
-                pd.to_numeric(
-                    self._flowline_area_ratio["flowpath_id"].str.replace("fp-", "", regex=False),
-                    errors="coerce",
-                ).values,
-                index=self._flowline_area_ratio["flowline_id"].values,
-            )
-            catchment = parent.map(flowline_catchment)
-        else:
-            catchment = parent
-
-        matched = et_depth.columns.isin(catchment.values)
+        et_rate = et_rate_per_interval(et_depth, et_step, forcing_column_times(qlats.columns), interval)
+        catchments = segment_catchments(
+            qlats.index, self._compute_node_crosswalk_df, self._flowline_area_ratio
+        )
+        matched = et_depth.columns.isin(catchments.values)
         LOG.info(
             f"Channel loss: {matched.sum()} of {len(matched)} ET catchments match network segments."
         )
-
-        # ET rate per row and interval, then the volume rate over each segment's water surface
-        rate = et_rate.reindex(columns=catchment.values).to_numpy(dtype="float64").T
         params = self.dataframe.reindex(qlats.index)
-        area = (params["tw"] * params["dx"]).to_numpy(dtype="float64")
-        peadj = self.forcing_parameters.get("peadj", 1.0)
-        eloss = np.nan_to_num(rate * (area * peadj)[:, None], nan=0.0)
-        return pd.DataFrame(eloss.astype("float32"), index=qlats.index, columns=qlats.columns)
+        loss = channel_evaporation_loss(
+            et_rate, catchments, params["tw"], params["dx"],
+            self.forcing_parameters.get("peadj", 1.0),
+        )
+        loss.columns = qlats.columns
+        return loss
 
     ######################################################################
     #FIXME Temporary solution to hydrofabric issues.
@@ -1346,8 +1318,10 @@ def read_cfe_et(folder, pattern):
     for path in sorted(Path(folder).glob(pattern)):
         if path.suffix != ".csv":
             continue
-        df = pd.read_csv(path, usecols=["Time", "ACTUAL_ET"], dtype={"ACTUAL_ET": "float32"})
-        times = pd.DatetimeIndex(pd.to_datetime(df["Time"]))
+        df = pd.read_csv(
+            path, usecols=[CFE_TIME_COLUMN, CFE_ET_COLUMN], dtype={CFE_ET_COLUMN: "float32"}
+        )
+        times = pd.DatetimeIndex(pd.to_datetime(df[CFE_TIME_COLUMN]))
         spacing = np.unique(np.diff(times.values).astype("timedelta64[s]").astype(int))
         if len(spacing) != 1 or spacing[0] <= 0:
             raise ValueError(
@@ -1356,7 +1330,7 @@ def read_cfe_et(folder, pattern):
             )
         steps.add(int(spacing[0]))
         catchment = int(path.stem.split("-", 1)[1])
-        et[catchment] = pd.Series(df["ACTUAL_ET"].to_numpy(), index=times)
+        et[catchment] = pd.Series(df[CFE_ET_COLUMN].to_numpy(), index=times)
     if not et:
         raise FileNotFoundError(f"No ET files matching '{pattern}' in {folder}")
     if len(steps) > 1:
@@ -1400,6 +1374,68 @@ def et_rate_per_interval(depth, step, times, interval):
             f"No ET time matches the lateral inflow times ({times[0]} to {times[-1]})."
         )
     return pd.DataFrame(rate, index=times, columns=depth.columns)
+
+def segment_catchments(segment_ids, compute_node_crosswalk, flowline_flowpaths):
+    """
+    Catchment number N (of cat-N) that feeds each routed segment.
+
+    Catchment cat-N feeds flowpath N. In flowline mode it feeds every flowline whose
+    flowpath_id is fp-N. A compute node takes the catchment of its original segment.
+
+    Parameters
+    ----------
+    segment_ids : ids of the routed segments or compute nodes
+    compute_node_crosswalk : DataFrame with key and original_key columns, or empty or
+        None without compute nodes
+    flowline_flowpaths : DataFrame with flowline_id and flowpath_id columns in flowline
+        mode, or empty or None in flowpath mode
+
+    Returns
+    -------
+    Series indexed by segment_ids; NaN where no catchment is known
+    """
+    if compute_node_crosswalk is not None and not compute_node_crosswalk.empty:
+        original = compute_node_crosswalk.set_index("key")["original_key"].reindex(segment_ids)
+    else:
+        original = pd.Series(segment_ids, index=segment_ids)
+
+    if flowline_flowpaths is None or flowline_flowpaths.empty:
+        return original
+    if "flowpath_id" not in flowline_flowpaths.columns:
+        raise ValueError(
+            "Channel loss in flowline mode needs flowpath_id in the preprocessed "
+            "network data. Re-run preprocessing."
+        )
+    flowpath_number = pd.to_numeric(
+        flowline_flowpaths["flowpath_id"].str.replace(FLOWPATH_PREFIX, "", regex=False),
+        errors="coerce",
+    )
+    catchment_of_flowline = pd.Series(
+        flowpath_number.to_numpy(), index=flowline_flowpaths["flowline_id"].to_numpy()
+    )
+    return original.map(catchment_of_flowline)
+
+def channel_evaporation_loss(et_rate, catchments, top_width, length, peadj):
+    """
+    Channel evaporation loss (m3/s): ET rate x peadj x top width x length.
+
+    Parameters
+    ----------
+    et_rate : DataFrame of ET rate (m/s), one row per forcing interval, one column per
+        catchment number
+    catchments : Series of the catchment number of each segment (see segment_catchments)
+    top_width, length : Series of segment top width and length (m), indexed like catchments
+    peadj : scale factor
+
+    Returns
+    -------
+    DataFrame, float32, one row per segment and one column per forcing interval.
+    Segments or intervals without ET, and NaN, get no loss.
+    """
+    rate = et_rate.reindex(columns=catchments.to_numpy()).to_numpy(dtype="float64").T
+    area = (top_width * length).to_numpy(dtype="float64")
+    loss = np.nan_to_num(rate * (area * peadj)[:, None], nan=0.0)
+    return pd.DataFrame(loss.astype("float32"), index=catchments.index, columns=et_rate.index)
 
 def forcing_column_times(columns):
     """Times of lateral inflow columns, labelled like 202304010000 or as date strings."""
