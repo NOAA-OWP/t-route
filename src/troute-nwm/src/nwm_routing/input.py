@@ -58,6 +58,15 @@ def _input_handler_v04(args):
     hybrid_parameters = compute_parameters.get('hybrid_parameters')
     parity_parameters = output_parameters.get('wrf_hydro_parity_check')
     data_assimilation_parameters = compute_parameters.get('data_assimilation_parameters')
+
+    # DA sections left out of the config come back as None; use empty dicts so that
+    # chained .get calls work.
+    for key in ('streamflow_da', 'reservoir_da'):
+        if data_assimilation_parameters.get(key) is None:
+            data_assimilation_parameters[key] = {}
+    for key in ('reservoir_persistence_da', 'reservoir_rfc_da'):
+        if data_assimilation_parameters['reservoir_da'].get(key) is None:
+            data_assimilation_parameters['reservoir_da'][key] = {}
     
     # configure python logger
     log_level_set(log_parameters)

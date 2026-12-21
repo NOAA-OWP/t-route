@@ -204,6 +204,20 @@ class Config(BaseModel):
         return values
     
     @root_validator(skip_on_failure=True)
+    def check_usbr_reservoir_da_parameters(cls, values: Dict[str, Any]) -> Dict[str, Any]:
+        """Verify that the USBR timeslice directory path is provided IF USBR reservoir DA is enabled."""
+        da_parameters = values['compute_parameters'].data_assimilation_parameters
+        if da_parameters and da_parameters.reservoir_da:
+            persistence = da_parameters.reservoir_da.reservoir_persistence_da
+            if persistence and persistence.reservoir_persistence_usbr:
+                folder = da_parameters.usbr_timeslices_folder
+                assert folder and os.path.exists(folder), (
+                    'USBR reservoir DA is enabled, but usbr_timeslices_folder is missing '
+                    'or does not exist.')
+
+        return values
+
+    @root_validator(skip_on_failure=True)
     def check_qlat_inputs(cls, values: Dict[str, Any]) -> Dict[str, Any]:
         """Verify that a forcing directory is provided. TODO: Add bypass for this check once t-route is connected to BMI."""
         forcing_parameters = values['compute_parameters'].forcing_parameters
