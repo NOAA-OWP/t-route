@@ -13,6 +13,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 import troute.nhd_io as nhd_io
+from troute.AbstractNetwork import diversion_file_of
 
 
 LOG = logging.getLogger('')
@@ -71,7 +72,10 @@ def build_da_sets(da_params, run_sets, t0):
     if streamflow_da:
         nudging = streamflow_da.get('streamflow_nudging', False)
         
-    if not usgs_da and not usace_da and not GreatLakes_da and not nudging:
+    # Diversion DA reads USGS TimeSlices whether or not nudging is on
+    diversion = bool(diversion_file_of(da_params))
+
+    if not usgs_da and not usace_da and not GreatLakes_da and not nudging and not diversion:
         # if all DA capabilities are OFF, return empty dictionary
         da_sets = [{} for _ in run_sets]
     
@@ -118,7 +122,7 @@ def build_da_sets(da_params, run_sets, t0):
             )
 
             # identify available USGS TimeSlices in run set i
-            if (usgs_timeslices_folder and nudging) or (usgs_timeslices_folder and usgs_da):
+            if usgs_timeslices_folder and (nudging or usgs_da or diversion):
                 filenames_usgs = (timestamps.strftime('%Y-%m-%d_%H:%M:%S') 
                             + '.15min.usgsTimeSlice.ncdf').to_list()
                 
