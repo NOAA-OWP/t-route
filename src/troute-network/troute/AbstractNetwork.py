@@ -19,6 +19,27 @@ from .AbstractRouting import MCOnly, MCwithDiffusive, MCwithDiffusiveNatlXSectio
 
 LOG = logging.getLogger('')
 
+# Config key, named in diversion warnings and errors
+DIVERSION_FILE_KEY = "data_assimilation_parameters.diversion_da.diversion_file"
+# Columns of the diversion file, also used for AbstractNetwork.diversions
+DIVERSION_DONOR_ID = "donor_id"
+DIVERSION_RECEIVER_ID = "receiver_id"
+DIVERSION_GAGE_ID = "gage_id"
+
+
+def diversion_file_of(data_assimilation_parameters):
+    """The diversion file named in the DA parameters, or None when diversion DA is off."""
+    diversion_da = (data_assimilation_parameters or {}).get('diversion_da') or {}
+    return diversion_da.get('diversion_file')
+
+
+def empty_diversions():
+    """An empty diversion table with the columns and dtypes of AbstractNetwork.diversions."""
+    return pd.DataFrame(
+        {DIVERSION_DONOR_ID: pd.Series(dtype="int64"), DIVERSION_GAGE_ID: pd.Series(dtype="object")},
+        index=pd.Index([], dtype="int64", name=DIVERSION_RECEIVER_ID),
+    )
+
 class AbstractNetwork(ABC):
     """
     
@@ -34,7 +55,8 @@ class AbstractNetwork(ABC):
                 "supernetwork_parameters", "waterbody_parameters","data_assimilation_parameters",
                 "restart_parameters", "compute_parameters", "forcing_parameters",
                 "hybrid_parameters", "preprocessing_parameters", "output_parameters",
-                "verbose", "showtiming", "break_points", "_routing", "_gl_climatology_df", "_nexus_dict", "_poi_nex_dict"]
+                "verbose", "showtiming", "break_points", "_routing", "_gl_climatology_df", "_nexus_dict", "_poi_nex_dict",
+                "_diversions"]
 
     
     def __init__(self, from_files=True, value_dict={}):
@@ -338,6 +360,17 @@ class AbstractNetwork(ABC):
         return self._segment_index
     
     @property
+    def diversions(self):
+        """
+        Diversions in the routed network, indexed by receiver_id (receiver segment
+        id), with donor_id (donor segment id) and gage_id (the USGS gage that measures
+        the diverted flow). Empty if diversion DA is off.
+        """
+        if self._diversions is None:
+            return empty_diversions()
+        return self._diversions
+
+    @property
     def link_gage_df(self):
         if self._link_gage_df is None:
             self._link_gage_df = pd.DataFrame.from_dict(self._gages)
@@ -525,7 +558,8 @@ class AbstractNetwork(ABC):
 
         LOG.info("organizing connections into reaches ...")
         start_time = time.time() 
-        gage_break_segments = set()
+        # Diversion receivers end their reach, so segments below see the inserted flow
+        gage_break_segments = set(self.diversions.index)
         wbody_break_segments = set()
         
         break_network_at_waterbodies = self.waterbody_parameters.get(

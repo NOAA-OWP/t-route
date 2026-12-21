@@ -359,6 +359,21 @@ class ReservoirDA(BaseModel):
     """
 
 
+class DiversionDA(BaseModel):
+    """
+    Parameters controlling diversion DA (an observed flow moved from a donor to a receiver flowpath)
+    """
+    diversion_file: Optional[FilePath] = None
+    """
+    CSV file with one row per diversion and the header donor_id,receiver_id,gage_id (flowpath ids and a USGS site number).
+    NOTE: Diversion DA is off when not set. Requires usgs_timeslices_folder.
+    """
+    diversion_persist_days: int = Field(11, ge=0)
+    """
+    Days to hold a diversion gage's last observation after it stops reporting. 0 disables the hold.
+    """
+
+
 class DataAssimilationParameters(BaseModel, extra='ignore'):
     """
     Parameters controlling data assimilation.
@@ -402,6 +417,7 @@ class DataAssimilationParameters(BaseModel, extra='ignore'):
     
     streamflow_da: StreamflowDA = None
     reservoir_da: Optional[ReservoirDA] = None
+    diversion_da: Optional[DiversionDA] = None
 
     qc_threshold: float = Field(1, ge=0, le=1)
     """
