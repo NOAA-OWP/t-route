@@ -1,6 +1,8 @@
 import pytest
 from datetime import datetime
+from itertools import chain
 from pathlib import Path
+import numpy as np
 import pandas as pd
 from troute.HYFeaturesNetwork import HYFeaturesNetwork
 from troute.routing.compute import compute_nhd_routing_v02
@@ -163,3 +165,118 @@ def test_routable(network, data_assimilation_parameters):
 
         routed_segments = set().union(*(result[0] for result in results))
         assert routed_segments == set(network.dataframe.index)
+
+#positions in each result tuple returned by compute_nhd_routing_v02
+RESULT_SEGMENT_IDS = 0
+RESULT_FLOWVELDEPTH = 1
+
+#small enough to split the fixture network into several orders of clusters
+CLUSTER_TARGET_SIZE = 1000
+
+def _route_jit_clustered(network, data_assimilation_parameters, subnetwork_list):
+    """
+    Route the network once with by-subnetwork-jit-clustered on one core.
+
+    Returns the routing results and the subnetwork list to pass to the next call.
+    """
+    return compute_nhd_routing_v02(
+        network.connections,
+        network.reverse_network,
+        network.waterbody_connections,
+        network.reaches_by_tailwater,
+        "V02-structured",
+        "by-subnetwork-jit-clustered",
+        CLUSTER_TARGET_SIZE,
+        1, #cpu_pool
+        network.t0,
+        300, #dt
+        40, #nts
+        12, #qts_subs
+        network.independent_networks,
+        network.dataframe,
+        network.q0,
+        network.qlateral,
+        pd.DataFrame(), #usgs_df
+        pd.DataFrame(), #lastobs_df
+        pd.DataFrame(), #reservoir_usgs_df
+        pd.DataFrame(), #reservoir_usgs_param_df
+        pd.DataFrame(), #reservoir_usace_df
+        pd.DataFrame(), #reservoir_usace_param_df
+        pd.DataFrame(), #reservoir_rfc_df
+        pd.DataFrame(), #reservoir_rfc_param_df
+        pd.DataFrame(), #great_lakes_df
+        pd.DataFrame(), #great_lakes_param_df
+        pd.DataFrame(), #great_lakes_climatology_df
+        {}, #da_parameter_dict
+        True, #assume_short_ts
+        False, #return_courant
+        network.waterbody_dataframe,
+        data_assimilation_parameters,
+        network.waterbody_types_dataframe,
+        network.waterbody_type_specified,
+        subnetwork_list,
+    )
+
+def _flowveldepth_by_segment(results):
+    """
+    Collect the routed segment ids and their flow, velocity and depth from all clusters, sorted by id.
+    """
+    segment_ids = np.concatenate([result[RESULT_SEGMENT_IDS] for result in results])
+    flowveldepth = np.concatenate([result[RESULT_FLOWVELDEPTH] for result in results])
+    by_id = np.argsort(segment_ids)
+    return segment_ids[by_id], flowveldepth[by_id]
+
+def _cluster_segments(subnetwork_list):
+    """
+    Copy the segment list of every cached cluster, keyed by (order, cluster).
+    """
+    return {
+        (order, cluster): list(clustered_subns["segs"])
+        for order, clusters in subnetwork_list[1].items()
+        for cluster, clustered_subns in clusters.items()
+    }
+
+@pytest.mark.parametrize("network", ["flowline"], indirect=True)
+def test_jit_clustered_reuses_subnetwork_list(network, data_assimilation_parameters):
+    """
+    Routing with the subnetwork list returned by an earlier call gives the same results as a fresh build.
+
+    by-subnetwork-jit-clustered returns its cluster structure so that later loops reuse it. Each
+    cluster is routed together with the upstream segments just outside it. If those were added to
+    the cached cluster, the next loop would route them as part of the cluster, without their
+    upstream inflow, and get different flows.
+    """
+    _, subnetwork_list = _route_jit_clustered(network, data_assimilation_parameters, [None, None, None])
+
+    reverse_network = network.reverse_network
+    upstreams_outside = 0
+    for order, clusters in subnetwork_list[1].items():
+        for cluster, clustered_subns in clusters.items():
+            cluster_segments = set(clustered_subns["segs"])
+            reach_segments = set(chain.from_iterable(clustered_subns["subn_reach_list"]))
+            assert cluster_segments == reach_segments, (
+                f"cached cluster {cluster} of order {order} should hold only the segments of its reaches after routing"
+            )
+            upstreams_outside += sum(
+                upstream not in cluster_segments
+                for segment in cluster_segments
+                for upstream in reverse_network[segment]
+            )
+    assert upstreams_outside > 0, "the test needs clusters with upstream segments outside them"
+
+    cached_segments = _cluster_segments(subnetwork_list)
+    results_reused, _ = _route_jit_clustered(network, data_assimilation_parameters, subnetwork_list)
+    results_fresh, _ = _route_jit_clustered(network, data_assimilation_parameters, [None, None, None])
+
+    assert _cluster_segments(subnetwork_list) == cached_segments, (
+        "routing with a reused subnetwork list should leave its cluster segments unchanged"
+    )
+    ids_reused, flowveldepth_reused = _flowveldepth_by_segment(results_reused)
+    ids_fresh, flowveldepth_fresh = _flowveldepth_by_segment(results_fresh)
+    np.testing.assert_array_equal(
+        ids_reused, ids_fresh, err_msg="a reused and a fresh subnetwork list should route the same segments"
+    )
+    np.testing.assert_array_equal(
+        flowveldepth_reused, flowveldepth_fresh,
+        err_msg="a reused and a fresh subnetwork list should give identical flow, velocity and depth",
+    )

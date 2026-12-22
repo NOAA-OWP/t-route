@@ -145,15 +145,33 @@ def _prep_da_dataframes(
 
 def _prep_da_positions_byreach(reach_list, gage_index):
     """
-    produce a list of indexes of the reach_list identifying reaches with gages
-    and a corresponding list of indexes of the gage_list of the gages in
-    the order they are found in the reach_list.
+    Find the reaches that contain gages, and the position of each of those gages in gage_index.
+
+    Parameters
+    ----------
+    reach_list : list of lists of int
+        Segment ids of each reach.
+    gage_index : pandas.Index
+        Ids of the segments that have gage observations.
+
+    Returns
+    -------
+    reach_key : list of int
+        Position in reach_list of the reach holding each gage found, in the order
+        the gages are found in reach_list. A reach with two gages appears twice.
+    gage_reach_i : numpy.ndarray of int
+        Position in gage_index of each gage found, in the same order.
     """
     reach_key = []
     reach_gage = []
+    if gage_index.empty:
+        return reach_key, gage_index.get_indexer(reach_gage)
+
+    # membership tests on a set are much faster than on a pandas Index
+    gage_ids = set(gage_index)
     for i, r in enumerate(reach_list):
         for s in r:
-            if s in gage_index:
+            if s in gage_ids:
                 reach_key.append(i)
                 reach_gage.append(s)
     gage_reach_i = gage_index.get_indexer(reach_gage)
@@ -668,13 +686,12 @@ def compute_nhd_routing_v02(
             
 
             # save subnetworks_only_ordered_jit and reaches_ordered_bysubntw_clustered in a list
-            # to be passed on to next loop. Create a deep copy of this list to prevent it from being
-            # altered before being returned
+            # to be passed on to next loop. The code below only reads them, so they are reused
+            # without a copy
             subnetwork_list = [subnetworks_only_ordered_jit, reaches_ordered_bysubntw_clustered]
-            subnetwork_list = copy.deepcopy(subnetwork_list)
 
         else:
-            subnetworks_only_ordered_jit, reaches_ordered_bysubntw_clustered = copy.deepcopy(subnetwork_list)
+            subnetworks_only_ordered_jit, reaches_ordered_bysubntw_clustered = subnetwork_list
         
         if 1 == 1:
             LOG.info("JIT Preprocessing time %s seconds." % (time.time() - start_time))
@@ -699,7 +716,8 @@ def compute_nhd_routing_v02(
                             if us not in segs_set:
                                 offnetwork_upstreams.add(us)
 
-                    segs.extend(offnetwork_upstreams)
+                    # a new list, so the cluster's cached segment list stays unchanged
+                    segs = segs + list(offnetwork_upstreams)
                     
                     common_segs = list(param_df.index.intersection(segs))
                     wbodies_segs = set(segs).symmetric_difference(common_segs)
