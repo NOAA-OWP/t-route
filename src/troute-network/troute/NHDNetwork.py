@@ -47,6 +47,7 @@ class NHDNetwork(AbstractNetwork):
         self.showtiming = showtiming
         self._poi_nex_dict = None
         self._nexus_dict = None
+        self._diversions = None
         if self.verbose:
             print("creating supernetwork connections set")
         if self.showtiming:

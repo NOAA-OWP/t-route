@@ -245,7 +245,7 @@ def main_v04(argv):
             network.independent_networks, 
             network.dataframe,
             network.q0,
-            network._qlateral,
+            data_assimilation.divert_qlateral(network._qlateral, qts_subdivisions),
             data_assimilation.usgs_df,
             data_assimilation.lastobs_df,
             data_assimilation.reservoir_usgs_df,

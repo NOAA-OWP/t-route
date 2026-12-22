@@ -15,6 +15,8 @@ LOG = logging.getLogger('')
 from troute.routing.fast_reach.reservoir_RFC_da import _validate_RFC_data
 
 from troute.network import bmi_array2df as a2df
+from troute.AbstractNetwork import (DIVERSION_FILE_KEY, DIVERSION_DONOR_ID, DIVERSION_GAGE_ID, diversion_file_of,
+                                    empty_diversions)
 
 # set legacy run flag: option to pass data frames through BMI formalism 
 # not to be used in regular BMI runs any longer, only for debugging
@@ -972,7 +974,107 @@ class RFCDA(AbstractDA):
 # Combination of base DA classes. This is the DA object that is called
 # by t-route.
 # --------------------------------------------------------------------
-class DataAssimilation(NudgingDA, PersistenceDA, RFCDA):
+class DiversionDA(AbstractDA):
+    """
+    Diversion DA: move an observed flow from a donor segment to a receiver segment.
+
+    Each row of network.diversions names a receiver, its donor and the USGS gage that
+    measures the diverted flow. The gage's observations become the receiver's row in
+    usgs_df, so the routing kernel inserts them at the receiver (direct insertion, the
+    streamflow nudging path), with nudging on or off. divert_qlateral takes the same
+    values out of the donor's lateral inflow, without a floor, so the kernel removes
+    them from the river through its lateral inflow term. Both sides read the same row,
+    so per forcing interval the volume taken from the donor equals the volume inserted
+    at the receiver, unless the donor runs dry.
+
+    When a gage stops reporting, its last observation is held for
+    diversion_persist_days after the time of that observation. File-based runs only.
+    The work is done by the module functions receiver_rows, place_receiver_rows,
+    add_lastobs_rows, diversion_sink and dry_donors; this class keeps their state
+    between run sets.
+    """
+    def __init__(self, network, from_files, da_run=None):
+        diversion_da = self._data_assimilation_parameters.get('diversion_da') or {}
+        self._diversions = empty_diversions()
+        self._diversion_rows = pd.DataFrame()
+        self._diversion_seeds = {}
+        if self._data_assimilation_parameters.get('diversion_da') and not diversion_file_of(self._data_assimilation_parameters):
+            LOG.warning("%s is not set; diversion DA is off.", DIVERSION_FILE_KEY)
+        if not diversion_file_of(self._data_assimilation_parameters) or network.diversions.empty:
+            return
+        if not from_files:
+            LOG.warning("%s is set, but diversion DA works with file-based runs only; it is off in this run.",
+                        DIVERSION_FILE_KEY)
+            return
+        self._diversions = network.diversions
+        self._diversion_horizon = pd.Timedelta(days=diversion_da['diversion_persist_days'])
+        self._warn_replaced_nudging_gages(network)
+        self._set_diversion_rows(network, da_run)
+
+    def _diversion_gages_to_read(self, network):
+        """Receiver gages that are not already the receiver's row in usgs_df (from nudging)."""
+        gages = self._diversions[DIVERSION_GAGE_ID]
+        nudging_gages = _nudging_gages(network)
+        same_gage = [receiver for receiver, gage in gages.items()
+                     if receiver in self._usgs_df.index and str(nudging_gages.get(receiver)) == gage]
+        return gages.drop(same_gage), same_gage
+
+    def _warn_replaced_nudging_gages(self, network):
+        """Warn once for each receiver whose nudging gage the diversion gage replaces."""
+        to_read, _ = self._diversion_gages_to_read(network)
+        nudging_gages = _nudging_gages(network)
+        for receiver in to_read.index.intersection(self._usgs_df.index):
+            LOG.warning("%s: diversion gage %s replaces nudging gage %s on receiver %s",
+                        DIVERSION_FILE_KEY, to_read[receiver], nudging_gages.get(receiver), receiver)
+
+    def _read_receiver_observations(self, network, da_run):
+        """Observations of each receiver's gage: nudging's row when it is the same gage, else read."""
+        to_read, same_gage = self._diversion_gages_to_read(network)
+        frames = [self._usgs_df.loc[same_gage]] if same_gage else []
+        files = (da_run or {}).get('usgs_timeslice_files', [])
+        if not to_read.empty and files:
+            crosswalk = pd.DataFrame({'gages': to_read.to_numpy()}, index=pd.Index(to_read.index, name='link'))
+            frames.append(_read_usgs_timeslices(
+                crosswalk, 'gages', 'link', files,
+                self._data_assimilation_parameters, self._run_parameters, network.t0,
+            ))
+        return pd.concat(frames) if frames else pd.DataFrame()
+
+    def _set_diversion_rows(self, network, da_run):
+        """Build the receiver rows for this run set and put them in usgs_df (and lastobs_df)."""
+        steps_per_column = network.forcing_parameters.get('qts_subdivisions', 1)
+        n_steps = network.qlateral.shape[1] * steps_per_column
+        columns = kernel_columns(self._usgs_df, network.t0, n_steps, self._run_parameters.get('dt'))
+        observations = self._read_receiver_observations(network, da_run)
+        self._diversion_rows, self._diversion_seeds = receiver_rows(
+            observations, self._diversions.index, columns, self._diversion_horizon, self._diversion_seeds)
+        self._usgs_df = place_receiver_rows(self._usgs_df, self._diversion_rows)
+        self._last_obs_df = add_lastobs_rows(self._last_obs_df, self._diversion_rows.index)
+
+    def divert_qlateral(self, qlats, qts_subdivisions):
+        """Lateral inflow with each diversion taken from its donor; qlats itself when inactive."""
+        if self._diversion_rows.empty:
+            return qlats
+        return diversion_sink(qlats, self._diversion_rows, self._diversions[DIVERSION_DONOR_ID], qts_subdivisions)
+
+    def update_after_compute(self, run_results):
+        """Warn when a donor ran dry, so less water left it than the receiver gained."""
+        if self._diversion_rows.empty:
+            return
+        dt = self._run_parameters.get('dt')
+        for donor, steps, volume in dry_donors(run_results, self._diversion_rows, self._diversions[DIVERSION_DONOR_ID], dt):
+            LOG.warning(
+                "%s: donor %s had no flow left in %d step(s) while its gage reported water; "
+                "up to %.0f m3 more reached the receiver than left the donor",
+                DIVERSION_FILE_KEY, donor, steps, volume)
+
+    def update_for_next_loop(self, network, da_run,):
+        """Rebuild the receiver rows for the next run set, after the other DA classes."""
+        if not self._diversions.empty:
+            self._set_diversion_rows(network, da_run)
+
+
+class DataAssimilation(NudgingDA, PersistenceDA, RFCDA, DiversionDA):
     """
     
     """
@@ -989,6 +1091,7 @@ class DataAssimilation(NudgingDA, PersistenceDA, RFCDA):
         PersistenceDA.__init__(self, network, from_files, value_dict, da_run)
         RFCDA.__init__(self, network, from_files, value_dict)
         great_lake.__init__(self, network, from_files, value_dict, da_run)
+        DiversionDA.__init__(self, network, from_files, da_run)
     
     def update_after_compute(self, run_results, time_increment):
         '''
@@ -998,6 +1101,7 @@ class DataAssimilation(NudgingDA, PersistenceDA, RFCDA):
         PersistenceDA.update_after_compute(self, run_results)
         RFCDA.update_after_compute(self, run_results)
         great_lake.update_after_compute(self, run_results, time_increment)
+        DiversionDA.update_after_compute(self, run_results)
 
     def update_for_next_loop(self, network, da_run,):
         '''
@@ -1007,6 +1111,7 @@ class DataAssimilation(NudgingDA, PersistenceDA, RFCDA):
         PersistenceDA.update_for_next_loop(self, network, da_run)
         RFCDA.update_for_next_loop(self)
         great_lake.update_for_next_loop(self, network, da_run)
+        DiversionDA.update_for_next_loop(self, network, da_run)
     
 
     @property
@@ -1095,6 +1200,165 @@ def _reindex_link_to_lake_id(target_df, crosswalk):
     
     return target_df
 
+# Routing results hold flow, velocity and depth for each step, in that order
+RESULT_VALUES_PER_STEP = 3
+
+
+def _nudging_gages(network):
+    """Series segment id -> nudging gage id (empty without a gage crosswalk)."""
+    if network.link_gage_df.empty:
+        return pd.Series(dtype=object)
+    return network.link_gage_df['gages']
+
+
+def hold_last_observation(observations, times, horizon):
+    """
+    Value of one gage at each time: the latest observation at or before that time,
+    held until horizon after it was observed (NaN afterwards).
+
+    Parameters
+    ----------
+    observations : Series of finite values indexed by observation time, sorted
+    times : DatetimeIndex of the times wanted
+    horizon : Timedelta; an observation is held while its age is below horizon
+
+    Returns
+    -------
+    ndarray of float64, one value per time
+    """
+    held = np.full(len(times), np.nan)
+    if observations.empty:
+        return held
+    latest = observations.index.searchsorted(times, side='right') - 1
+    known = latest >= 0
+    age = times[known] - observations.index[latest[known]]
+    valid = (age == pd.Timedelta(0)) | (age < horizon)
+    held[np.flatnonzero(known)[valid]] = observations.to_numpy(dtype='float64')[latest[known][valid]]
+    return held
+
+
+def kernel_columns(usgs_df, t0, n_steps, dt):
+    """
+    Time stamps of the usgs_df columns the routing kernel reads: column k is step k
+    (column 0 replaces the initial flow). Keeps usgs_df's own columns when it has any,
+    extended to n_steps + 1 columns; otherwise starts at t0.
+    """
+    freq = pd.Timedelta(seconds=dt)
+    if usgs_df.empty:
+        return pd.date_range(pd.Timestamp(t0), periods=n_steps + 1, freq=freq)
+    columns = pd.DatetimeIndex(usgs_df.columns)
+    if len(columns) < n_steps + 1:
+        columns = columns.append(pd.date_range(columns[-1] + freq, periods=n_steps + 1 - len(columns), freq=freq))
+    return columns
+
+
+def receiver_rows(observations, receivers, columns, horizon, seeds):
+    """
+    Each receiver's observations on the kernel columns, with the last observation held.
+
+    Parameters
+    ----------
+    observations : DataFrame indexed by receiver id, columns are observation times
+    receivers : ids of the receivers to build rows for
+    columns : DatetimeIndex of the kernel columns
+    horizon : Timedelta, how long an observation is held
+    seeds : dict receiver id -> (time, value) of the latest observation seen in an
+        earlier run set
+
+    Returns
+    -------
+    rows : DataFrame indexed by receiver id, one column per kernel column
+    seeds : dict receiver id -> (time, value), updated
+    """
+    rows = pd.DataFrame(np.nan, index=pd.Index(receivers, name='link'), columns=columns)
+    seeds = dict(seeds)
+    for receiver in rows.index:
+        observed = observations.loc[receiver].dropna() if receiver in observations.index else pd.Series(dtype='float64')
+        observed.index = pd.DatetimeIndex(observed.index)
+        if receiver in seeds:
+            seed_time, seed_value = seeds[receiver]
+            observed = pd.concat([pd.Series([seed_value], index=pd.DatetimeIndex([seed_time])), observed])
+            observed = observed[~observed.index.duplicated(keep='last')].sort_index()
+        rows.loc[receiver] = hold_last_observation(observed, columns, horizon)
+        if not observed.empty:
+            seeds[receiver] = (observed.index[-1], float(observed.iloc[-1]))
+    return rows, seeds
+
+
+def place_receiver_rows(usgs_df, rows):
+    """usgs_df with the receiver rows in place (by id), extended to the rows' columns."""
+    if usgs_df.empty:
+        return rows
+    segments = usgs_df.index.union(rows.index).rename(usgs_df.index.name)
+    placed = usgs_df.reindex(index=segments, columns=rows.columns)
+    placed.loc[rows.index, rows.columns] = rows.astype(placed.dtypes.iloc[0])
+    return placed
+
+
+def add_lastobs_rows(lastobs_df, receivers):
+    """
+    lastobs_df with an empty (NaN) row for each receiver it lacks. With a lastobs table
+    the kernel only nudges segments listed in it.
+    """
+    if lastobs_df.empty:
+        return lastobs_df
+    missing = pd.Index(receivers).difference(lastobs_df.index)
+    if missing.empty:
+        return lastobs_df
+    return pd.concat([lastobs_df, pd.DataFrame(np.nan, index=missing, columns=lastobs_df.columns)])
+
+
+def diversion_sink(qlats, rows, donor_of_receiver, steps_per_column):
+    """
+    Lateral inflow with each diversion subtracted from its donor, without a floor.
+
+    Routing step k reads lateral inflow column (k - 1) // steps_per_column and inserts
+    rows column k at the receiver, so each lateral inflow column loses the mean of the
+    observations its steps insert. Missing observations count as zero. Rows, donors and
+    lateral inflow are matched by id; diversions sharing a donor add up.
+
+    Parameters
+    ----------
+    qlats : DataFrame of lateral inflow, indexed by segment id, one column per forcing step
+    rows : DataFrame of receiver rows (receiver_rows), indexed by receiver id
+    donor_of_receiver : Series receiver id -> donor id
+    steps_per_column : routing steps per lateral inflow column (qts_subdivisions)
+
+    Returns
+    -------
+    New DataFrame like qlats.
+    """
+    n_columns = qlats.shape[1]
+    n_steps = n_columns * steps_per_column
+    inserted = rows.iloc[:, 1:n_steps + 1].fillna(0.0).to_numpy(dtype='float64')
+    inserted = np.pad(inserted, ((0, 0), (0, n_steps - inserted.shape[1])))
+    per_column = pd.DataFrame(inserted.reshape(len(rows), n_columns, steps_per_column).mean(axis=2),
+                              index=rows.index, columns=qlats.columns)
+    by_donor = per_column.groupby(donor_of_receiver.reindex(rows.index)).sum()
+    diverted = qlats.copy()
+    diverted.loc[by_donor.index] = (qlats.loc[by_donor.index].astype('float64') - by_donor).astype(qlats.dtypes.iloc[0])
+    return diverted
+
+
+def dry_donors(run_results, rows, donor_of_receiver, dt):
+    """
+    Donors that ran dry: (donor id, number of steps, upper bound on the volume in m3
+    that reached receivers but didn't leave the donor) for each donor whose routed
+    flow was zero while its gages reported water.
+    """
+    inserted = rows.iloc[:, 1:].fillna(0.0).groupby(donor_of_receiver.reindex(rows.index)).sum()
+    found = []
+    for result in run_results:
+        segments = pd.Index(result[0])
+        for donor in inserted.index.intersection(segments):
+            flow = result[1][segments.get_loc(donor), 0::RESULT_VALUES_PER_STEP]
+            donor_inserted = inserted.loc[donor].to_numpy()[:len(flow)]
+            dry = (flow <= 0) & (donor_inserted > 0)
+            if dry.any():
+                found.append((donor, int(dry.sum()), float(dt * donor_inserted[dry].sum())))
+    return found
+
+
 def _create_usgs_df(data_assimilation_parameters, streamflow_da_parameters, run_parameters, network, da_run):
     '''
     Function for reading USGS timeslice files and creating a dataframe
@@ -1113,7 +1377,6 @@ def _create_usgs_df(data_assimilation_parameters, streamflow_da_parameters, run_
     --------
     - usgs_df (DataFrame): dataframe of USGS gage observations
     '''
-    usgs_timeslices_folder = data_assimilation_parameters.get("usgs_timeslices_folder", None)
     #lastobs_file           = streamflow_da_parameters.get("wrf_hydro_lastobs_file", None)
     lastobs_start          = data_assimilation_parameters.get("wrf_hydro_lastobs_lead_time_relative_to_simulation_start_time",0)
     lastobs_type           = data_assimilation_parameters.get("wrf_lastobs_type", "error-based")
@@ -1121,27 +1384,19 @@ def _create_usgs_df(data_assimilation_parameters, streamflow_da_parameters, run_
     crosswalk_gage_field   = streamflow_da_parameters.get('crosswalk_gage_field','gages')
     crosswalk_segID_field  = streamflow_da_parameters.get('crosswalk_segID_field','link')
     da_decay_coefficient   = data_assimilation_parameters.get("da_decay_coefficient",120)
-    qc_threshold           = data_assimilation_parameters.get("qc_threshold",1)
-    interpolation_limit    = data_assimilation_parameters.get("interpolation_limit_min",59)
     LOG.info("Reading and preprocessing usgs timeslice files is started.")
     usgs_df_start_time = time.time()    
-    # TODO: join timeslice folder and files into complete path upstream
-    usgs_timeslices_folder = pathlib.Path(usgs_timeslices_folder)
-    usgs_files = [usgs_timeslices_folder.joinpath(f) for f in 
-                  da_run['usgs_timeslice_files']]
 	
-    if usgs_files:
+    if da_run['usgs_timeslice_files']:
         usgs_df = (
-            nhd_io.get_obs_from_timeslices(
+            _read_usgs_timeslices(
                 network.link_gage_df,
                 crosswalk_gage_field,
                 crosswalk_segID_field,
-                usgs_files,
-                qc_threshold,
-                interpolation_limit,
-                run_parameters.get("dt"),
+                da_run['usgs_timeslice_files'],
+                data_assimilation_parameters,
+                run_parameters,
                 network.t0,
-                run_parameters.get("cpu_pool", None)
             ).
             loc[network.link_gage_df.index]
         )
@@ -1150,6 +1405,27 @@ def _create_usgs_df(data_assimilation_parameters, streamflow_da_parameters, run_
         usgs_df = pd.DataFrame()
     LOG.debug("Reading and preprocessing usgs timeslice files is completed in %s seconds." % (time.time() - usgs_df_start_time))
     return usgs_df
+
+def _read_usgs_timeslices(crosswalk, crosswalk_gage_field, crosswalk_segID_field, timeslice_files,
+                          data_assimilation_parameters, run_parameters, t0):
+    '''
+    Read USGS TimeSlice files (names relative to usgs_timeslices_folder) into a
+    DataFrame of observations indexed by the crosswalk's segment ids, with the QC
+    threshold and interpolation limit from the DA parameters.
+    '''
+    # TODO: join timeslice folder and files into complete path upstream
+    usgs_timeslices_folder = pathlib.Path(data_assimilation_parameters.get("usgs_timeslices_folder", None))
+    return nhd_io.get_obs_from_timeslices(
+        crosswalk,
+        crosswalk_gage_field,
+        crosswalk_segID_field,
+        [usgs_timeslices_folder.joinpath(f) for f in timeslice_files],
+        data_assimilation_parameters.get("qc_threshold", 1),
+        data_assimilation_parameters.get("interpolation_limit_min", 59),
+        run_parameters.get("dt"),
+        t0,
+        run_parameters.get("cpu_pool", None),
+    )
 
 def _create_LakeOntario_df(run_parameters, t0, da_run):
     LOG.info("Creating Lake Ontario dataframe is started.")

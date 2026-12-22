@@ -177,6 +177,15 @@ class Config(BaseModel):
         return values
     
     @root_validator(skip_on_failure=True)
+    def check_diversion_da_parameters(cls, values: Dict[str, Any]) -> Dict[str, Any]:
+        """Verify that a USGS timeslice directory is provided IF diversion DA is enabled."""
+        da_parameters = values['compute_parameters'].data_assimilation_parameters
+        if da_parameters and da_parameters.diversion_da and da_parameters.diversion_da.diversion_file:
+            assert da_parameters.usgs_timeslices_folder, \
+                'Diversion DA is enabled, but usgs_timeslices_folder is missing.'
+        return values
+
+    @root_validator(skip_on_failure=True)
     def check_usace_reservoir_da_parameters(cls, values: Dict[str, Any]) -> Dict[str, Any]:
         """Verify that USACE parameter file (IF on NHD network) and timeslice directory path are provided IF USACE reservoir DA is enabled."""
         da_parameters = values['compute_parameters'].data_assimilation_parameters

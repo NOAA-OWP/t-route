@@ -1,4 +1,5 @@
-from .AbstractNetwork import AbstractNetwork
+from .AbstractNetwork import (AbstractNetwork, DIVERSION_FILE_KEY, DIVERSION_DONOR_ID, DIVERSION_RECEIVER_ID,
+                              DIVERSION_GAGE_ID, diversion_file_of, empty_diversions)
 import pandas as pd
 import numpy as np
 import geopandas as gpd
@@ -364,6 +365,7 @@ class HYFeaturesNetwork(AbstractNetwork):
         self.hybrid_parameters = hybrid_parameters
         self.preprocessing_parameters = preprocessing_parameters
         self.output_parameters = output_parameters
+        self._diversions = None
         self.verbose = verbose
         self.showtiming = showtiming
 
@@ -416,6 +418,15 @@ class HYFeaturesNetwork(AbstractNetwork):
 
             # Preprocess data assimilation objects #TODO: Move to DataAssimilation.py?
             self.preprocess_data_assimilation(hydrolocations, fp_outlet_fl_df)
+
+            diversion_file = diversion_file_of(self.data_assimilation_parameters)
+            if diversion_file:
+                self._diversions = read_diversion_file(
+                    diversion_file,
+                    self.dataframe.index,
+                    self.waterbody_connections,
+                    fp_outlet_fl_df,
+                )
         
             if self.preprocessing_parameters.get('preprocess_output_folder', None):
                 self.write_preprocessed_data()
@@ -1200,6 +1211,7 @@ class HYFeaturesNetwork(AbstractNetwork):
             "downstream_flowpath_dict": self._downstream_flowpath_dict, 
             "compute_node_crosswalk_df": self._compute_node_crosswalk_df,
             "tnx_upstream_connections": self._tnx_upstream_connections,
+            "diversions": self.diversions,
         }
         np.save(
             Path(destination_folder).joinpath(output_filename),
@@ -1240,6 +1252,7 @@ class HYFeaturesNetwork(AbstractNetwork):
             self._downstream_flowpath_dict = inputs.get("downstream_flowpath_dict",None)
             self._compute_node_crosswalk_df = inputs.get("compute_node_crosswalk_df",None)
             self._tnx_upstream_connections = inputs.get("tnx_upstream_connections",None)
+            self._diversions = inputs.get("diversions",None)
 
 
 def read_file(file_name):
@@ -1371,6 +1384,70 @@ def replace_waterbodies_connections(connections, waterbodies):
             new_conn[n] = connections[n]
     
     return new_conn, link_lake
+
+def read_diversion_file(diversion_file, segment_index, waterbody_connections, fp_outlet_fl_df):
+    """
+    Read diversion donor, receiver and gage ids from a CSV file and map them to segments.
+
+    Parameters
+    ----------
+    diversion_file : path of the file named by DIVERSION_FILE_KEY, with columns
+        donor_id, receiver_id and gage_id. Donor and receiver are flowpath ids such
+        as fp-335633, or bare integers.
+    segment_index : segment ids of the routed network
+    waterbody_connections : dict of waterbody member segment -> lake id
+    fp_outlet_fl_df : outlet flowline per flowpath (flowline mode), empty in flowpath mode
+
+    Returns
+    -------
+    DataFrame with the same column names, with donor and receiver mapped to segment
+    ids: indexed by receiver_id, with columns donor_id and gage_id
+    (AbstractNetwork.diversions). Rows whose donor or receiver is not routed, or is
+    in a waterbody, are skipped with a warning. A receiver or gage used twice, or a
+    donor equal to its receiver, is an error.
+    """
+    columns = [DIVERSION_DONOR_ID, DIVERSION_RECEIVER_ID, DIVERSION_GAGE_ID]
+    df = pd.read_csv(diversion_file, dtype=str, usecols=lambda c: c in columns)
+    missing = [c for c in columns if c not in df.columns]
+    if missing:
+        raise ValueError(f"{DIVERSION_FILE_KEY} ({diversion_file}) is missing column(s): {', '.join(missing)}")
+    df = df[columns].apply(lambda col: col.str.strip())
+
+    # Flowpath number of each id: 'fp-335633' and '335633' both give 335633
+    donor_flowpath = df[DIVERSION_DONOR_ID].str.replace(r'^.*-', '', regex=True).astype("int64")
+    receiver_flowpath = df[DIVERSION_RECEIVER_ID].str.replace(r'^.*-', '', regex=True).astype("int64")
+    if (donor_flowpath == receiver_flowpath).any():
+        raise ValueError(f"{DIVERSION_FILE_KEY} ({diversion_file}): a donor is also its own receiver")
+    if receiver_flowpath.duplicated().any() or df[DIVERSION_GAGE_ID].duplicated().any():
+        raise ValueError(f"{DIVERSION_FILE_KEY} ({diversion_file}): each receiver and each gage may appear only once")
+
+    if fp_outlet_fl_df.empty:
+        segment_of_flowpath = {fp: fp for fp in pd.concat([donor_flowpath, receiver_flowpath])}
+    else:
+        outlet_flowpath = fp_outlet_fl_df['flowpath_id'].str.replace(r'^.*-', '', regex=True).astype("int64")
+        outlet_flowline = fp_outlet_fl_df['flowline_id'].astype(float).astype("int64")
+        segment_of_flowpath = dict(zip(outlet_flowpath, outlet_flowline))
+
+    routed = set(segment_index)
+    rows = {}
+    for donor_id, receiver_id, gage_id, donor_fp, receiver_fp in zip(
+            df[DIVERSION_DONOR_ID], df[DIVERSION_RECEIVER_ID], df[DIVERSION_GAGE_ID], donor_flowpath, receiver_flowpath):
+        donor = segment_of_flowpath.get(donor_fp)
+        receiver = segment_of_flowpath.get(receiver_fp)
+        if donor not in routed or receiver not in routed:
+            LOG.warning("%s: diversion %s -> %s (gage %s) skipped: donor or receiver is not in the routed network",
+                        DIVERSION_FILE_KEY, donor_id, receiver_id, gage_id)
+        elif donor in waterbody_connections or receiver in waterbody_connections:
+            LOG.warning("%s: diversion %s -> %s (gage %s) skipped: donor or receiver is part of a waterbody",
+                        DIVERSION_FILE_KEY, donor_id, receiver_id, gage_id)
+        else:
+            rows[receiver] = (donor, gage_id)
+    if not rows:
+        LOG.warning("%s (%s) has no usable rows; diversion DA is off", DIVERSION_FILE_KEY, diversion_file)
+        return empty_diversions()
+    diversions = pd.DataFrame.from_dict(rows, orient="index", columns=[DIVERSION_DONOR_ID, DIVERSION_GAGE_ID])
+    diversions.index = diversions.index.astype("int64").rename(DIVERSION_RECEIVER_ID)
+    return diversions.astype({DIVERSION_DONOR_ID: "int64", DIVERSION_GAGE_ID: "object"}).sort_index()
 
 def split_river_segments(
     param_df: pd.DataFrame, 
