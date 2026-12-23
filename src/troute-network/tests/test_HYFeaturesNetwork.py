@@ -1,6 +1,7 @@
 import pytest
 from datetime import datetime
 from pathlib import Path
+import numpy as np
 import pandas as pd
 from troute.HYFeaturesNetwork import HYFeaturesNetwork
 from troute.routing.compute import compute_nhd_routing_v02
@@ -115,14 +116,11 @@ def test_init(network):
     segments = set(network.dataframe.index)
     assert all(int(s) in segments for ids in network.nexus_dict.values() for s in ids)
 
-@pytest.mark.parametrize("network", _network_types, indirect=True)
-def test_routable(network, data_assimilation_parameters):
-        #This is really more of an integration test
-        #but it is here to ensure that the data structure works as intended
-        #when passed off to the router
-        compute_func = "V02-structured"
+def _route(network, data_assimilation_parameters):
+    """Route the network for 40 steps of 300 s and return the results per tailwater."""
+    compute_func = "V02-structured"
 
-        results, _ = compute_nhd_routing_v02(
+    results, _ = compute_nhd_routing_v02(
         network.connections,
         network.reverse_network,
         network.waterbody_connections,
@@ -160,6 +158,46 @@ def test_routable(network, data_assimilation_parameters):
         network.waterbody_type_specified,
         {}, #subnetwork_list
     )
+    return results
+
+@pytest.mark.parametrize("network", _network_types, indirect=True)
+def test_routable(network, data_assimilation_parameters):
+        #This is really more of an integration test
+        #but it is here to ensure that the data structure works as intended
+        #when passed off to the router
+        results = _route(network, data_assimilation_parameters)
 
         routed_segments = set().union(*(result[0] for result in results))
         assert routed_segments == set(network.dataframe.index)
+
+@pytest.mark.parametrize("waterbody_parameters", [{"break_network_at_waterbodies": True}])
+@pytest.mark.parametrize("network", _network_types, indirect=True)
+def test_lake_below_lake_is_routed(network, data_assimilation_parameters):
+    """
+    Lake 5655330 has one inflow, lake 5655274. It should receive that lake's
+    outflow and release water of its own.
+    """
+    upper_lake = 5655274
+    lower_lake = 5655330
+    assert network.reverse_network[lower_lake] == [upper_lake], (
+        "the test needs a lake whose only inflow is another lake"
+    )
+
+    outflow = {}
+    inflow = {}
+    for result in _route(network, data_assimilation_parameters):
+        ids = result[0]
+        flow_velocity_depth = result[1]
+        reservoir_inflow = result[6]
+        for lake in (upper_lake, lower_lake):
+            for row in np.flatnonzero(ids == lake):
+                outflow[lake] = flow_velocity_depth[row, ::3]
+                inflow[lake] = reservoir_inflow[row]
+
+    assert (outflow[lower_lake] > 0).all(), "the lower lake should release water"
+    # assume_short_ts is on, so inflow is the upstream flow of the previous step
+    np.testing.assert_array_equal(
+        inflow[lower_lake][1:],
+        outflow[upper_lake][:-1],
+        err_msg="the lower lake should receive the upper lake's outflow",
+    )
