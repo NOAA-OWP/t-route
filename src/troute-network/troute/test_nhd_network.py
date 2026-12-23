@@ -148,7 +148,10 @@ expected_wbody_connections = {4: 403, 5: 403, 16: 401, 17: 401, 21: 401, 26: 402
 # list(nhd_network.dfs_decomposition_depth_tuple(rconn, path_func))
 # [(0, ['down'])]
 
+from functools import partial
+
 import pandas as pd
+import pytest
 import troute.nhd_network_utilities_v02 as nnu
 import troute.nhd_network as nhd_network
 
@@ -197,3 +200,63 @@ def test_extract_waterbodies():
     wbody_connections = nhd_network.extract_waterbody_connections(test_param_df, "waterbody", test_waterbody_null_code)
     assert wbody_connections == expected_wbody_connections
 
+
+def _split_reaches(connections, lakes, gages=None):
+    """
+    Split a network into reaches at lakes and junctions, and at gages if given.
+
+    Parameters
+    ----------
+    connections (dict, int: [int]): downstream connections
+    lakes (set): lake ids
+    gages (set or None): gage segments. None uses the split function without gages.
+
+    Returns
+    -------
+    list of list: reaches, upstream first
+    """
+    rconn = nhd_network.reverse_network(connections)
+    if gages is None:
+        path_func = partial(
+            nhd_network.split_at_waterbodies_and_junctions, lakes, rconn
+        )
+    else:
+        path_func = partial(
+            nhd_network.split_at_gages_waterbodies_and_junctions, gages, lakes, rconn
+        )
+    return nhd_network.dfs_decomposition(rconn, path_func)
+
+
+# None runs split_at_waterbodies_and_junctions, a set runs
+# split_at_gages_waterbodies_and_junctions
+@pytest.mark.parametrize("gages", [None, set()])
+@pytest.mark.parametrize(
+    "lakes, expected_reaches",
+    [
+        ({3}, [[1, 2], [3], [4, 5, 6]]),
+        ({3, 4}, [[1, 2], [3], [4], [5, 6]]),
+        ({3, 4, 5}, [[1, 2], [3], [4], [5], [6]]),
+    ],
+    ids=["one lake", "two lakes in a row", "three lakes in a row"],
+)
+def test_each_lake_gets_its_own_reach(lakes, expected_reaches, gages):
+    """
+    The routing kernel builds one reservoir per lake reach, so two lakes in one
+    reach means the second is never routed. River segments stay grouped.
+    """
+    connections = {1: [2], 2: [3], 3: [4], 4: [5], 5: [6], 6: []}
+
+    reaches = _split_reaches(connections, lakes, gages)
+
+    assert reaches == expected_reaches, "every lake should be a reach of its own"
+
+
+def test_gage_below_adjacent_lakes_still_breaks_the_reach():
+    """A gage segment just below two adjacent lakes keeps its own reach."""
+    connections = {1: [2], 2: [3], 3: [4], 4: [5], 5: [6], 6: []}
+
+    reaches = _split_reaches(connections, lakes={3, 4}, gages={5})
+
+    assert reaches == [[1, 2], [3], [4], [5], [6]], (
+        "reaches should break at both lakes and on both sides of the gage"
+    )
