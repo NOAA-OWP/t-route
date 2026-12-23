@@ -272,7 +272,8 @@ def main_v04(argv):
             network.coastal_boundary_depth_df,
             network.unrefactored_topobathy_df,
             firstRun,
-            logFileName            
+            logFileName,
+            channel_loss=getattr(network, "channel_loss", None),
         )
       
         # returns list, first item is run result, second item is subnetwork items
@@ -1202,6 +1203,7 @@ def nwm_route(
     logFileName='troute_run_log.txt',  
     flowveldepth_interorder={},
     from_files=False,
+    channel_loss=None,
 ):
 
     ################### Main Execution Loop across ordered networks      
@@ -1287,6 +1289,7 @@ def nwm_route(
         subnetwork_list,
         flowveldepth_interorder,
         from_files = from_files,
+        channel_loss = channel_loss,
     )
     LOG.debug("MC computation complete in %s seconds." % (time.time() - start_time_mc))
     # returns list, first item is run result, second item is subnetwork items

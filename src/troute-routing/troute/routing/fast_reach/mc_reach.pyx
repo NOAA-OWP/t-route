@@ -221,6 +221,7 @@ cpdef object compute_network_structured(
     bint return_courant=False,
     int da_check_gage = -1,
     bint from_files=True,
+    const float[:,:] channel_loss=None,
     ):
     
     """
@@ -721,6 +722,9 @@ cpdef object compute_network_structured(
                 for _i in range(r.reach.mc_reach.num_segments):
                     segment = get_mc_segment(r, _i)#r._segments[_i]
                     buf_view[_i, 0] = qlat_array[ segment.id, <int>((timestep-1)/qts_subdivisions)]
+                    # Channel loss enters as a lateral sink (negative lateral inflow)
+                    if channel_loss is not None:
+                        buf_view[_i, 0] -= channel_loss[segment.id, <int>((timestep-1)/qts_subdivisions)]
                     buf_view[_i, 1] = segment.dt
                     buf_view[_i, 2] = segment.dx
                     buf_view[_i, 3] = segment.bw
