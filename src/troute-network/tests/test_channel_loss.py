@@ -27,16 +27,17 @@ HOUR = 3600
 
 def write_et(folder, columns, times=HOURS, units="m", variable="ACTUAL_ET"):
     """
-    Write a catchment output file et.nc with one ET variable (time x catchment) and
-    return its path. columns maps a catchment number to its values over times; units
+    Write a catchment output file et.nc in ngen's layout, catchment_ids(catchment_idx)
+    and one ET variable (time, catchment_idx), and return its path. columns maps a catchment number to its values over times; units
     None leaves out the units attribute.
     """
     ids = [f"cat-{n}" for n in columns]
     data = np.column_stack([np.broadcast_to(np.asarray(v, dtype="float32"), len(times))
                             for v in columns.values()])
     attrs = {} if units is None else {"units": units}
-    ds = xr.Dataset({variable: (("time", "catchment"), data, attrs)},
-                    coords={"time": times, "catchment": ids})
+    ds = xr.Dataset({variable: (("time", "catchment_idx"), data, attrs),
+                     "catchment_ids": ("catchment_idx", ids)},
+                    coords={"time": times})
     path = Path(folder, "et.nc")
     ds.to_netcdf(path)
     return path
@@ -162,6 +163,35 @@ def test_et_layout_must_be_time_by_catchment(tmp_path):
     ds.to_netcdf(path)
     with pytest.raises(ValueError, match="two dimensions"):
         hourly_rate(path)
+
+
+@pytest.mark.parametrize("ids", [
+    ["cat-30", "cat-7", "cat-12"],
+    np.array([b"cat-30", b"cat-7", b"cat-12"]),
+    np.array([30, 7, 12]),
+], ids=["text", "bytes", "integers"])
+def test_ids_come_from_catchment_ids(tmp_path, ids):
+    """catchment_ids names each ET column; the catchment_idx values 0..N-1 are only positions."""
+    data = np.tile(np.array([0.001, 0.002, 0.003], dtype="float32"), (len(HOURS), 1))
+    ds = xr.Dataset({"ACTUAL_ET": (("time", "catchment_idx"), data, {"units": "m"}),
+                     "catchment_ids": ("catchment_idx", ids)},
+                    coords={"time": HOURS, "catchment_idx": [0, 1, 2]})
+    path = Path(tmp_path, "et.nc")
+    ds.to_netcdf(path)
+    rate = hourly_rate(path)
+    assert list(rate.columns) == [30, 7, 12], "columns should be catchment numbers, not positions"
+    np.testing.assert_allclose(rate.iloc[0], np.array([0.001, 0.002, 0.003]) / HOUR, rtol=1e-6,
+                               err_msg="each catchment should keep the ET stored at its position")
+
+
+def test_missing_catchment_ids_raises(tmp_path):
+    """A file without catchment_ids is an error, never read by position."""
+    path = write_et(tmp_path, {1: 0.001})
+    without_ids = Path(tmp_path, "no_ids.nc")
+    with xr.open_dataset(path) as ds:
+        ds.drop_vars("catchment_ids").to_netcdf(without_ids)
+    with pytest.raises(ValueError, match="catchment_ids"):
+        hourly_rate(without_ids)
 
 
 def test_only_the_window_is_read(tmp_path):

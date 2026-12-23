@@ -482,7 +482,7 @@ class ForcingParameters(BaseModel):
     et_input_file: Optional[FilePath] = None
     """
     NetCDF file of ngen catchment output (one file; variables with a time and a
-    catchment dimension). When set, channel evaporation loss is removed from each
+    catchment dimension, and catchment_ids along the catchment dimension). When set, channel evaporation loss is removed from each
     channel segment: ET rate x peadj x top width x length. The ET output step and the
     forcing interval must divide one another.
     """

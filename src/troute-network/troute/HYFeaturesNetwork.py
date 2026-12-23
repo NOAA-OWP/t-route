@@ -23,6 +23,7 @@ import logging
 LOG = logging.getLogger('')
 
 DEFAULT_ET_VARIABLE = "ACTUAL_ET"
+CATCHMENT_IDS_VARIABLE = "catchment_ids"
 CATCHMENT_PREFIX = "cat-"
 FLOWPATH_PREFIX = "fp-"
 SECONDS_PER_HOUR = 3600.0
@@ -1334,8 +1335,9 @@ def read_et_netcdf(path, variable, start, end):
     for the output steps that overlap [start, end).
 
     The variable has one time dimension (a datetime coordinate; ngen stamps each step
-    with its start) and one catchment dimension (a coordinate of ids such as 'cat-12'
-    or 12). Its units attribute is a depth per output step (m, mm) or a rate (m s-1,
+    with its start) and one catchment dimension. The file's catchment_ids variable gives
+    the id, such as 'cat-12' or 12, at each position along the catchment dimension. The
+    ET variable's units attribute is a depth per output step (m, mm) or a rate (m s-1,
     mm s-1, m h-1, mm h-1).
 
     Returns
@@ -1350,6 +1352,12 @@ def read_et_netcdf(path, variable, start, end):
             )
         et = ds[variable]
         time_dim, catchment_dim = _et_dimensions(et, path)
+        if (CATCHMENT_IDS_VARIABLE not in ds.variables
+                or ds[CATCHMENT_IDS_VARIABLE].dims != (catchment_dim,)):
+            raise ValueError(
+                f"{path} needs a variable {CATCHMENT_IDS_VARIABLE}({catchment_dim}) with the "
+                f"catchment id of each position in '{variable}'."
+            )
         times = pd.DatetimeIndex(et[time_dim].values)
         spacing = np.unique(np.diff(times.values).astype("timedelta64[s]").astype(int))
         if len(spacing) != 1 or spacing[0] <= 0:
@@ -1369,7 +1377,7 @@ def read_et_netcdf(path, variable, start, end):
         window = window.transpose(time_dim, catchment_dim)
         values = (window.values * to_metres).astype("float32")
         window_times = pd.DatetimeIndex(window[time_dim].values)
-        ids = pd.Index(window[catchment_dim].values)
+        ids = pd.Index(ds[CATCHMENT_IDS_VARIABLE].values)
     if ids.dtype == object:
         ids = ids.map(lambda i: i.decode() if isinstance(i, bytes) else str(i))
     numbers = pd.to_numeric(
@@ -1388,11 +1396,10 @@ def _et_dimensions(et, path):
         if dim in et.coords and np.issubdtype(et[dim].dtype, np.datetime64)
     ]
     other_dims = [dim for dim in et.dims if dim not in time_dims]
-    if et.ndim != 2 or len(time_dims) != 1 or other_dims[0] not in et.coords:
+    if et.ndim != 2 or len(time_dims) != 1:
         raise ValueError(
             f"ET variable '{et.name}' in {path} must have two dimensions: time, with a "
-            f"datetime coordinate, and catchment, with a coordinate of catchment ids. "
-            f"Found {et.dims}."
+            f"datetime coordinate, and catchment. Found {et.dims}."
         )
     return time_dims[0], other_dims[0]
 
