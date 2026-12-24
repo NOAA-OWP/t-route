@@ -170,6 +170,16 @@ subroutine muskingcungenwm(dt, qup, quc, qdp, ql, dx, bw, tw, twcc,&
         R = (h*(bw + twl) / 2.0_prec) / (bw + 2.0_prec*(((twl - bw) / 2.0_prec)**2.0_prec + h**2.0_prec)**0.5_prec)
         velc = (1.0_prec/n) * (R **(2.0_prec/3.0_prec)) * sqrt(s0)  !*average velocity in m/s
         depthc = h
+
+        ! A loss (ql < 0) took all of the water. secant2_h limits C4 to the water
+        ! available, so qdc is exactly zero here, but h is not the depth of zero
+        ! flow: the solve can stop at its first guess, 1.33*depthp + mindepth, and
+        ! then the depth grows every step. Return a dry channel instead.
+        if(ql .lt. 0.0_prec .and. qdc .le. 0.0_prec) then
+            h = mindepth   !*courant needs h > 0; same h as for a channel already dry
+            velc = 0.0_prec
+            depthc = 0.0_prec
+        endif
     else   !*no flow to route
         qdc = 0.0_prec
         cn = 0.0_prec

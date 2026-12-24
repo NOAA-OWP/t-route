@@ -34,7 +34,6 @@ def test_loss_larger_than_inflow_stops_flow():
     assert flows[-1] == 0.0, "the flow should stay at zero while the loss lasts"
 
 
-@pytest.mark.xfail(strict=True, reason="kernel keeps an unconverged depth when a loss stops the flow")
 def test_no_depth_or_velocity_without_flow():
     """Once a loss has stopped the flow, the channel has no depth or velocity."""
     dry = [r for r in march([-2.0 * INFLOW] * 48) if r["qdc"] == 0.0]
@@ -43,7 +42,6 @@ def test_no_depth_or_velocity_without_flow():
     assert [r["velc"] for r in dry] == [0.0] * len(dry)
 
 
-@pytest.mark.xfail(strict=True, reason="the next solve starts from the unconverged depth")
 @pytest.mark.parametrize("steps_dry", [12, 13, 24, 48])
 def test_recovery_matches_channel_that_starts_dry(steps_dry):
     """After the loss ends, the channel refills like one that was dry to begin with."""
