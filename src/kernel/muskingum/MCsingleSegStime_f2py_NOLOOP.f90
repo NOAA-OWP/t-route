@@ -172,9 +172,8 @@ subroutine muskingcungenwm(dt, qup, quc, qdp, ql, dx, bw, tw, twcc,&
         depthc = h
 
         ! A loss (ql < 0) took all of the water. secant2_h limits C4 to the water
-        ! available, so qdc is exactly zero here, but h is not the depth of zero
-        ! flow: the solve can stop at its first guess, 1.33*depthp + mindepth, and
-        ! then the depth grows every step. Return a dry channel instead.
+        ! available, so qdc is exactly zero here, but the solve stops at a depth
+        ! above zero. Return a dry channel instead.
         if(ql .lt. 0.0_prec .and. qdc .le. 0.0_prec) then
             h = mindepth   !*courant needs h > 0; same h as for a channel already dry
             velc = 0.0_prec
@@ -326,11 +325,10 @@ subroutine secant2_h(z, bw, bfd, twcc, s0, n, ncc, dt, dx, &
     C3 =  (Km*(1.0_prec-X)-dt/2.0_prec)/D
     C4 =  (ql*dt)/D
 
-    !H
-    if (interval .eq. lower_interval) then
-        if( (C4 .lt. 0.0_prec) .and. (abs(C4) .gt. (C1*qup)+(C2*quc)+(C3*qdp)))  then
-            C4 = -((C1*qup)+(C2*quc)+(C3*qdp))
-        endif
+    !H0 and H: limit a loss to the water available, in both estimates as WRF-Hydro does.
+    !Limiting only one makes the secant step inconsistent, and the depth can then grow.
+    if( (C4 .lt. 0.0_prec) .and. (abs(C4) .gt. (C1*qup)+(C2*quc)+(C3*qdp)))  then
+        C4 = -((C1*qup)+(C2*quc)+(C3*qdp))
     endif
     !!Uncomment to show WP/WPC behavior above bankfull
     !if (interval .eq. upper_interval) then

@@ -50,6 +50,23 @@ def test_recovery_matches_channel_that_starts_dry(steps_dry):
     assert [r["qdc"] for r in after_loss] == [r["qdc"] for r in from_dry]
 
 
+def test_draining_matches_wrf_hydro():
+    """
+    While a loss drains the channel, flow, velocity and depth match WRF-Hydro.
+    Expected values: SUBMUSKINGCUNGE of WRF-Hydro main (e84df703), with ChannK = 0.
+    """
+    expected = [
+        (6.0785, 0.51373, 0.54945),
+        (3.345, 0.41206, 0.38944),
+        (1.514, 0.3051, 0.24505),
+        (0.47432, 0.19186, 0.12087),
+        (0.087827, 0.083505, 0.034437),
+    ]
+    actual = [(r["qdc"], r["velc"], r["depthc"]) for r in march([-2.0 * INFLOW] * len(expected))]
+    for step, (got, want) in enumerate(zip(actual, expected), start=1):
+        assert got == pytest.approx(want, rel=1e-3), f"step {step}"
+
+
 def test_flow_recovers_after_loss_ends():
     """The channel returns to its steady state once the loss ends."""
     last = march([-2.0 * INFLOW] * 48 + [0.0] * 96)[-1]
