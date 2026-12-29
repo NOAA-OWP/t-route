@@ -1,6 +1,12 @@
 All notable changes to this project will be documented in this file.
 We follow the [Semantic Versioning 2.0.0](http://semver.org/) format.
 
+## Unreleased
+
+### Fixed
+
+- Preserve whole days when calculating routing steps between lateral inflow files (#861).
+
 ## 0.5.0 - 2020-05-21 
 
 ###Added
