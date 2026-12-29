@@ -160,7 +160,7 @@ contains
     double precision, dimension(ntss_ev_g, mxncomp_g, nrch_g),   intent(out) :: depth_ev_g
 
   ! Local variables    
-    integer :: ncomp
+    integer :: ncomp, tail_node
     integer :: i
     integer :: j
     integer :: k
@@ -528,6 +528,7 @@ contains
 
   !-----------------------------------------------------------------------------
   ! Initialize water surface elevation, channel area, and volume
+    tail_node = frnw_g(nlinks, 1)
     do jm = nmstem_rch, 1, -1
       j     = mstem_frj(jm)  ! reach index
       ncomp = frnw_g(j, 1)   ! number of nodes in reach j    
@@ -576,7 +577,7 @@ contains
         
         ! Check that node elevation is not lower than bottom node.
         ! If node elevation is lower than bottom node elevation, correct.
-        if (oldY(i, j) .lt. oldY(ncomp, nlinks)) oldY(i, j) = oldY(ncomp, nlinks)
+        if (oldY(i, j) .lt. oldY(tail_node, nlinks)) oldY(i, j) = oldY(tail_node, nlinks)
       end do
       
     end do
