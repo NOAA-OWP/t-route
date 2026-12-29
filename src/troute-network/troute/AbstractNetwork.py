@@ -855,7 +855,7 @@ class AbstractNetwork(ABC):
                 t2     = datetime.strptime(t2_str,"%Y-%m-%d_%H:%M:%S")
             
             dt_qlat_timedelta = t2 - t1
-            dt_qlat = dt_qlat_timedelta.seconds
+            dt_qlat = dt_qlat_timedelta.total_seconds()
 
             # determine qts_subdivisions
             qts_subdivisions = dt_qlat / dt
